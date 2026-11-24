@@ -12,7 +12,9 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@reconcile/core": "workspace:*",
     "@reconcile/db": "workspace:*",
+    "@reconcile/ingest": "workspace:*",
     "pg": "^8.23.1"
   },
   "devDependencies": {
