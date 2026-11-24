@@ -9,7 +9,12 @@ export type ParsedRow =
   | { rowNumber: number; error: string; raw?: string };
 
 const RAW_MAX = 2000;
-const clip = (s: string) => (s.length > RAW_MAX ? s.slice(0, RAW_MAX) : s);
+/** Truncates without leaving a lone high surrogate at the end. */
+const clip = (s: string) => {
+  if (s.length <= RAW_MAX) return s;
+  const last = s.charCodeAt(RAW_MAX - 1);
+  return s.slice(0, last >= 0xd800 && last <= 0xdbff ? RAW_MAX - 1 : RAW_MAX);
+};
 
 /** Flatten nested JSON into dotted string keys; every value is stringified (null/undefined omitted). */
 function flatten(value: unknown, prefix: string, out: Record<string, string>): void {

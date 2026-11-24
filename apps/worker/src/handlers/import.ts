@@ -1,4 +1,4 @@
-import { importFile, sourceProfileSchema } from '@reconcile/ingest';
+import { ConcurrentImportError, importFile, sourceProfileSchema } from '@reconcile/ingest';
 import type { Handler } from '../runtime.js';
 
 /**
@@ -24,8 +24,13 @@ export const importHandler: Handler = async ({ pool, logger }, job) => {
     await pool.query(`UPDATE imports SET status = 'done' WHERE id = $1`, [importId]);
     logger.info({ importId, ...result }, 'import done');
   } catch (e) {
+    if (e instanceof ConcurrentImportError) {
+      // Another run owns this import (if it dies, lease expiry re-queues the job): leave status alone.
+      logger.warn({ importId, err: e.message }, 'import advanced by another run; stopping');
+      return;
+    }
     await pool
-      .query(`UPDATE imports SET status = 'failed' WHERE id = $1`, [importId])
+      .query(`UPDATE imports SET status = 'failed' WHERE id = $1 AND status <> 'done'`, [importId])
       .catch((err) => logger.error({ importId, err: String(err) }, 'could not mark import failed'));
     throw e;
   }

@@ -148,4 +148,13 @@ describe('parseRecords json / ndjson', () => {
     expect('error' in rows[1]!).toBe(true);
     expect(rows[2]).toMatchObject({ rowNumber: 3 });
   });
+
+  it('never leaves a lone high surrogate at the end of raw', async () => {
+    const line = 'x'.repeat(1999) + '😀' + 'tail'; // high surrogate lands at index 1999
+    const rows = await collect(Readable.from([line + '\n']), presets.ndjson);
+    const raw = (rows[0] as { raw: string }).raw;
+    expect(raw.length).toBeLessThanOrEqual(2000);
+    const last = raw.charCodeAt(raw.length - 1);
+    expect(last >= 0xd800 && last <= 0xdbff).toBe(false);
+  });
 });

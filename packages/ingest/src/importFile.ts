@@ -96,7 +96,7 @@ export async function importFile(pool: Pool, opts: ImportOptions): Promise<Impor
   const { campaign_id: campaignId, side } = rows[0] as { campaign_id: string; side: Side };
   const alreadyCommitted = Number(rows[0].rows_committed);
   if (alreadyCommitted > 0 && (await sha256File(filePath)) !== rows[0].sha256) throw new ImportFileChangedError();
-  await pool.query(`UPDATE imports SET status = 'running' WHERE id = $1`, [importId]);
+  await pool.query(`UPDATE imports SET status = 'running' WHERE id = $1 AND status <> 'done'`, [importId]);
   let expected = alreadyCommitted; // rows_committed value this run expects to find in the DB
 
   const result: ImportResult = { inserted: 0, errors: 0, skippedAlreadyCommitted: 0 };
