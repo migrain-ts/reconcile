@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto';
 import type { NormalizedTx } from './types.js';
 
 // ISO 4217 minor-unit exponents. Default is 2; listed here are the exceptions plus common 2-digit codes.
-const ZERO = 'BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF';
+const ZERO = 'BYR BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF';
 const THREE = 'BHD IQD JOD KWD LYD OMR TND';
 const FOUR = 'CLF UYW';
 const TWO =
-  'AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CNY COP CRC CUP CVE CZK DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GTQ GYD HKD HNL HTG HUF IDR ILS INR IRR JMD KES KGS KHR KPW KYD KZT LAK LBP LKR LRD LSL MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD PAB PEN PGK PHP PKR PLN QAR RON RSD RUB SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TOP TRY TTD TWD TZS UAH USD UZS VES WST XCD YER ZAR ZMW ZWG';
+  'AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CNY COP CRC CUP CVE CZK DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GTQ GYD HKD HNL HTG HUF IDR ILS INR IRR JMD KES KGS KHR KPW KYD KZT LAK LBP LKR LRD LSL MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD PAB PEN PGK PHP PKR PLN QAR RON RSD RUB SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TOP TRY TTD TWD TZS UAH USD UZS VES WST XCD YER ZAR ZMW ZWG UYU XCG CUC HRK VED ZWL SLL LTL LVL EEK MRO STD VEF BOV CHE CHW MXV USN COU';
 
 const EXPONENTS = new Map<string, number>();
 for (const [list, exp] of [
@@ -35,6 +35,7 @@ export function parseAmount(
   if (opts.negativeParentheses && s.startsWith('(') && s.endsWith(')')) {
     negative = true;
     s = s.slice(1, -1).trim();
+    if (s.startsWith('-') || s.startsWith('+')) throw new Error(`Ambiguous sign: ${input}`);
   }
   if (s.startsWith('-')) {
     negative = !negative;
@@ -43,7 +44,7 @@ export function parseAmount(
     s = s.slice(1);
   }
   if (opts.thousandSeparator) s = s.split(opts.thousandSeparator).join('');
-  if (opts.thousandSeparator === ' ') s = s.replace(/[  ]/g, '');
+  if (opts.thousandSeparator === ' ') s = s.replace(/[\u00a0\u202f]/g, '');
   const sep = opts.decimalSeparator;
   const parts = s.split(sep);
   if (parts.length > 2) throw new Error(`Invalid amount: ${input}`);
@@ -85,21 +86,22 @@ export function parseDate(
 export function normalizeText(s: string): string {
   return s
     .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
 }
 
 export function normalizeReference(s: string): string {
   return s
     .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '');
+    .replace(/[^\p{L}\p{N}]/gu, '');
 }
 
 export function bucketOf(currency: string, amountMinor: bigint, buckets: number): number {
+  if (!Number.isInteger(buckets) || buckets <= 0) throw new Error(`Invalid bucket count: ${buckets}`);
   const h = createHash('sha1').update(`${currency}|${amountMinor.toString()}`).digest();
   return h.readUInt32BE(0) % buckets;
 }

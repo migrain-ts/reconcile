@@ -7,11 +7,11 @@
 All functions are pure and deterministic. Money is `bigint` minor units; no floats anywhere.
 
 - `currencyExponent(code)`: ISO 4217 minor-unit exponent (JPY 0, EUR 2, BHD 3...). Unknown code throws.
-- `parseAmount(input, opts, currency)`: string manipulation + `BigInt` only. Handles thousand separator, `-`/`+`, optional `(12.50)` negatives. Throws on garbage or more decimals than the currency exponent (never rounds).
+- `parseAmount(input, opts, currency)`: string manipulation + `BigInt` only. Handles thousand separator, `-`/`+`, optional `(12.50)` negatives. Throws on garbage, on a minus sign combined with parentheses, or more decimals than the currency exponent (never rounds).
 - `parseDate(input, format)`: returns `YYYY-MM-DD`; throws on nonexistent dates (2025-02-30), leap years respected.
-- `normalizeText`: strip accents (NFD), lowercase, non-alphanumerics collapse to one space, trimmed. `''` stays `''`.
-- `normalizeReference`: strip accents, uppercase, alphanumerics only. `''` stays `''`.
-- `bucketOf(currency, amountMinor, buckets)`: stable sha1-based hash, `0 <= b < buckets`.
+- `normalizeText`: strip accents (NFD), lowercase, anything that is not a Unicode letter/digit collapses to one space (non-Latin scripts are kept), trimmed. `''` stays `''`.
+- `normalizeReference`: strip accents, uppercase, Unicode letters/digits only. `''` stays `''`.
+- `bucketOf(currency, amountMinor, buckets)`: stable sha1-based hash, `0 <= b < buckets`; throws if `buckets` is not a positive integer.
 - `computeDedupKey(tx)`: sha1 hex over the normalised fields (JSON-encoded, so field boundaries are unambiguous).
 
 ## packages/db
