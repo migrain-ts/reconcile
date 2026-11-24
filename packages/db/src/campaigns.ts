@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { defaultRuleSet, parseRuleSet } from '@reconcile/core';
 import type { RuleSet } from '@reconcile/core';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { enqueue } from './jobs.js';
 import { planJobs } from './planner.js';
 
@@ -57,7 +57,7 @@ export function transitionCampaign(current: CampaignStatus, event: CampaignEvent
 }
 
 /** Runs fn in a transaction on a dedicated connection. */
-async function inTx<T>(pool: Pool, fn: (c: import('pg').PoolClient) => Promise<T>): Promise<T> {
+export async function inTx<T>(pool: Pool, fn: (c: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -109,37 +109,40 @@ export async function markImportsDone(pool: Pool, campaignId: string): Promise<C
 
 /** Atomic: lock campaign, snapshot rules, create the run, plan and enqueue its jobs. */
 export async function startRun(pool: Pool, campaignId: string): Promise<{ runId: string }> {
-  return inTx(pool, async (client) => {
-    const c = await client.query(
-      `SELECT c.status, rs.definition FROM campaigns c
-       LEFT JOIN rule_sets rs ON rs.id = c.rule_set_id
-       WHERE c.id = $1 FOR UPDATE OF c`,
-      [campaignId],
-    );
-    if (!c.rows[0]) throw new CampaignNotFoundError(campaignId);
-    const status: CampaignStatus = c.rows[0].status;
-    const active = await client.query(
-      `SELECT 1 FROM campaign_runs WHERE campaign_id = $1 AND status IN ('queued', 'running') LIMIT 1`,
-      [campaignId],
-    );
-    if (active.rowCount || status === 'running') throw new RunAlreadyActiveError(campaignId);
-    const next = transitionCampaign(status, 'run_started');
-    const rules = parseRuleSet(c.rows[0].definition ?? defaultRuleSet);
-    const run = await client.query(
-      `INSERT INTO campaign_runs (campaign_id, status, rule_snapshot, started_at)
-       VALUES ($1, 'running', $2, now()) RETURNING id`,
-      [campaignId, JSON.stringify(rules)],
-    );
-    const runId: string = run.rows[0].id;
-    const m = await client.query(
-      `SELECT DISTINCT to_char(date_trunc('month', booked_on), 'YYYY-MM-DD') AS month
-       FROM transactions WHERE campaign_id = $1 ORDER BY 1`,
-      [campaignId],
-    );
-    await enqueue(client, planJobs(runId, campaignId, rules, m.rows.map((r) => r.month)));
-    await client.query('UPDATE campaigns SET status = $2 WHERE id = $1', [campaignId, next]);
-    return { runId };
-  });
+  return inTx(pool, (client) => startRunIn(client, campaignId));
+}
+
+/** startRun inside the caller's transaction (relaunchCampaign: cleanup and new run in one commit). */
+export async function startRunIn(client: PoolClient, campaignId: string): Promise<{ runId: string }> {
+  const c = await client.query(
+    `SELECT c.status, rs.definition FROM campaigns c
+     LEFT JOIN rule_sets rs ON rs.id = c.rule_set_id
+     WHERE c.id = $1 FOR UPDATE OF c`,
+    [campaignId],
+  );
+  if (!c.rows[0]) throw new CampaignNotFoundError(campaignId);
+  const status: CampaignStatus = c.rows[0].status;
+  const active = await client.query(
+    `SELECT 1 FROM campaign_runs WHERE campaign_id = $1 AND status IN ('queued', 'running') LIMIT 1`,
+    [campaignId],
+  );
+  if (active.rowCount || status === 'running') throw new RunAlreadyActiveError(campaignId);
+  const next = transitionCampaign(status, 'run_started');
+  const rules = parseRuleSet(c.rows[0].definition ?? defaultRuleSet);
+  const run = await client.query(
+    `INSERT INTO campaign_runs (campaign_id, status, rule_snapshot, started_at)
+     VALUES ($1, 'running', $2, now()) RETURNING id`,
+    [campaignId, JSON.stringify(rules)],
+  );
+  const runId: string = run.rows[0].id;
+  const m = await client.query(
+    `SELECT DISTINCT to_char(date_trunc('month', booked_on), 'YYYY-MM-DD') AS month
+     FROM transactions WHERE campaign_id = $1 ORDER BY 1`,
+    [campaignId],
+  );
+  await enqueue(client, planJobs(runId, campaignId, rules, m.rows.map((r) => r.month)));
+  await client.query('UPDATE campaigns SET status = $2 WHERE id = $1', [campaignId, next]);
+  return { runId };
 }
 
 /**
