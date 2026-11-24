@@ -124,11 +124,21 @@ describe('runFinalize', () => {
       // plain orphans
       await L({ ref: 'O1' });
       await B({ ref: 'O2' });
-      // duplicates: ledger group of 2 (one row matched, one orphan), bank group of 3 (orphans);
-      // the same key on both sides is not a duplicate.
-      await match(pool, campaignId, runId, 'auto', 1, [await L({ ref: 'K1', dedup: 'dupA' })], [await B({ ref: 'K1' })]);
-      await L({ ref: 'K1', dedup: 'dupA' });
-      for (let i = 0; i < 3; i++) await B({ amount: 20_000 + i, dedup: 'dupB' });
+      // duplicates (R23), one anomaly per copy, copies are never orphans:
+      // - ledger K1: original matched, copy unmatched (same content AND dedup_key) -> 1 copy ('content');
+      // - bank dupB: 3 rows, empty reference, different amounts, same dedup_key -> 2 copies ('dedup_key'),
+      //   the unmatched original stays an orphan;
+      // - bank DC: 2 rows with the same content (non-empty reference), no dedup_key -> 1 copy;
+      // - 2 identical ledgers with an EMPTY reference and no dedup_key -> not grouped, 2 orphans;
+      // - the same dedup_key on both sides is not a duplicate.
+      const k1 = await L({ ref: 'K1', dedup: 'dupA' });
+      await match(pool, campaignId, runId, 'auto', 1, [k1], [await B({ ref: 'K1' })]);
+      const k1copy = await L({ ref: 'K1', dedup: 'dupA' });
+      const dupB = [];
+      for (let i = 0; i < 3; i++) dupB.push(await B({ amount: 20_000 + i, dedup: 'dupB' }));
+      const dc = [await B({ ref: 'DC', amount: 15_000 }), await B({ ref: 'DC', amount: 15_000 })];
+      await L({ amount: 40_000 });
+      await L({ amount: 40_000 });
       await L({ amount: 30_000, dedup: 'cross' });
       await B({ amount: 30_000, dedup: 'cross' });
       // currency_diff: unique pair (same reference + amount, 1 day apart, EUR vs USD).
@@ -152,12 +162,12 @@ describe('runFinalize', () => {
 
       await runFinalize(ctx(pool), finalizeJob(runId, campaignId));
 
-      // ledger 13 rows: 4 matched (A1, D1, E1, K1), 1 proposed, 8 orphans.
-      // bank 16 rows: 4 matched, 1 proposed, 11 orphans.
+      // ledger 15 rows: 4 matched (A1, D1, E1, K1), 1 proposed, 1 copy (K1), 9 orphans.
+      // bank 18 rows: 4 matched, 1 proposed, 3 copies (dupB x2, DC), 10 orphans.
       expect(await counts(pool, runId)).toEqual({
-        orphan_ledger: 8,
-        orphan_bank: 11,
-        duplicate: 2,
+        orphan_ledger: 9,
+        orphan_bank: 10,
+        duplicate: 4,
         amount_diff: 1,
         date_gap: 1,
         currency_diff: 1,
@@ -165,8 +175,8 @@ describe('runFinalize', () => {
       });
       expect((await pool.query(`SELECT * FROM anomalies WHERE type = 'ambiguous'`)).rows).toEqual(ambiguousBefore);
       const s = await stats(pool, runId);
-      expect(s).toMatchObject({ imported: 29, matched: 8, unmatched: 21, anomalies: 25 });
-      expect(s.match_rate).toBeCloseTo(8 / 29, 6);
+      expect(s).toMatchObject({ imported: 33, matched: 8, unmatched: 25, anomalies: 27 });
+      expect(s.match_rate).toBeCloseTo(8 / 33, 6);
       expect(Number(s.duration_ms)).toBeGreaterThanOrEqual(0);
 
       const details = async (type: string) =>
@@ -177,27 +187,32 @@ describe('runFinalize', () => {
         n: 2,
         details: { ledger_currency: 'EUR', bank_currency: 'USD', amount_minor: 5000 },
       });
-      expect((await details('duplicate')).map((r) => [r.n, r.details.side, r.details.count])).toEqual(
-        expect.arrayContaining([
-          [2, 'ledger', 2],
-          [3, 'bank', 3],
-        ]),
-      );
+      const dups = await pool.query(`SELECT transaction_ids, details FROM anomalies WHERE type = 'duplicate' ORDER BY transaction_ids`);
+      expect(dups.rows).toEqual([
+        { transaction_ids: [k1copy], details: { of: Number(k1), key: 'content', groupSize: 2 } },
+        { transaction_ids: [dupB[1]], details: { of: Number(dupB[0]), key: 'dedup_key', groupSize: 3 } },
+        { transaction_ids: [dupB[2]], details: { of: Number(dupB[0]), key: 'dedup_key', groupSize: 3 } },
+        { transaction_ids: [dc[1]], details: { of: Number(dc[0]), key: 'content', groupSize: 2 } },
+      ]);
+      // copies are never orphans; unmatched originals are
+      const orphanIds = (await pool.query(`SELECT transaction_ids[1] AS id FROM anomalies WHERE type LIKE 'orphan%'`)).rows.map((r) => r.id);
+      for (const copy of [k1copy, dupB[1], dupB[2], dc[1]]) expect(orphanIds).not.toContain(copy);
+      for (const orig of [dupB[0], dc[0]]) expect(orphanIds).toContain(orig);
       // every anomaly row of finalize carries the job and run ids
       const own = await pool.query(`SELECT DISTINCT job_id, run_id FROM anomalies WHERE type <> 'ambiguous'`);
       expect(own.rows).toEqual([{ job_id: '9000', run_id: runId }]);
     }));
 
-  it('a duplicate group of 60 lists the first 50 ids and the total count', () =>
+  it('a group of 60 identical rows: 59 duplicate anomalies (one per copy, one id each), 1 orphan', () =>
     withTestDb(async (pool) => {
       const { campaignId, runId } = await setupRun(pool);
       const ids: string[] = [];
-      for (let i = 0; i < 60; i++) ids.push(await tx(pool, campaignId, { side: 'bank', dedup: 'big' }));
+      for (let i = 0; i < 60; i++) ids.push(await tx(pool, campaignId, { side: 'bank', ref: 'BIG', dedup: 'big' }));
       await runFinalize(ctx(pool), finalizeJob(runId, campaignId));
-      const { rows } = await pool.query(`SELECT transaction_ids, details FROM anomalies WHERE type = 'duplicate'`);
-      expect(rows).toHaveLength(1);
-      expect(rows[0].transaction_ids).toEqual(ids.slice(0, 50));
-      expect(rows[0].details).toMatchObject({ side: 'bank', count: 60, listed: 50 });
+      const { rows } = await pool.query(`SELECT transaction_ids, details FROM anomalies WHERE type = 'duplicate' ORDER BY id`);
+      expect(rows.map((r) => r.transaction_ids)).toEqual(ids.slice(1).map((x) => [x]));
+      for (const r of rows) expect(r.details).toEqual({ of: Number(ids[0]), key: 'content', groupSize: 60 });
+      expect(await counts(pool, runId)).toEqual({ duplicate: 59, orphan_bank: 1 });
     }));
 
   it('replay: same anomalies, no duplicates, pass-3 ambiguous ones untouched, run_stats upserted', () =>
@@ -217,7 +232,7 @@ describe('runFinalize', () => {
       const strip = (rows: Awaited<ReturnType<typeof snapshot>>) =>
         rows.map(({ id, ...r }) => (r.type === 'ambiguous' ? { id, ...r } : r));
       expect(strip(await snapshot(pool))).toEqual(strip(first));
-      expect(await counts(pool, runId)).toEqual({ orphan_ledger: 2, orphan_bank: 1, duplicate: 1, ambiguous: 1 });
+      expect(await counts(pool, runId)).toEqual({ orphan_ledger: 1, orphan_bank: 1, duplicate: 1, ambiguous: 1 });
       expect((await pool.query('SELECT count(*)::int AS n FROM run_stats')).rows[0].n).toBe(1);
     }));
 
@@ -371,16 +386,14 @@ describe('finalize on the bench generator', () => {
         // Every truth orphan is reported (recall 100%).
         expect(ol.hit).toBe(ol.truth);
         expect(ob.hit).toBe(ob.truth);
-        // Extra orphans are only rows the engine legitimately left unmatched: duplicate copies (the
-        // bank line pairs with the original), ambiguous units (never matched), fuzzyLabel pairs pass 3
-        // did not find. Never a row of an exact / amountDiff / dateShift / oneToMany unit.
+        // Extra orphans are only rows the engine legitimately left unmatched: ambiguous units (never
+        // matched) and fuzzyLabel pairs pass 3 did not find. Never a duplicate copy (R23: reported as
+        // `duplicate`), never a row of an exact / amountDiff / dateShift / oneToMany unit.
         for (const fp of [ol.fpByCat, ob.fpByCat]) {
-          expect(Object.keys(fp).every((c) => ['duplicate', 'ambiguous', 'fuzzyLabel'].includes(c))).toBe(true);
+          expect(Object.keys(fp).every((c) => ['ambiguous', 'fuzzyLabel'].includes(c))).toBe(true);
         }
-        // Generator duplicates are copies with a NEW id; dedup_key includes external_id, so they are
-        // distinct keys: the dedup_key rule reports none of them (they surface as orphan_ledger).
-        expect(dup.hit).toBe(0);
-        expect(ol.fpByCat.duplicate).toBe(dup.truth);
+        // Generator duplicates are content copies with a new id: every one is flagged, nothing else.
+        expect(dup).toEqual({ hit: dup.truth, truth: dup.truth, fpByCat: {} });
         // Pass 2 matches exactly the amountDiff / dateShift units: one anomaly each, nothing else.
         for (const s of [ad, dg]) expect(s).toEqual({ hit: s.truth, truth: s.truth, fpByCat: {} });
       } finally {

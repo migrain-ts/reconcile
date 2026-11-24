@@ -3,9 +3,6 @@ import { campaignCounts, matchRate, type Job } from '@reconcile/db';
 import type { JobContext } from '../runtime.js';
 import { inJobTransaction } from './sql.js';
 
-/** Ids listed in one `duplicate` anomaly; the group size is in details.count. */
-export const DUPLICATE_LISTED_MAX = 50;
-
 /**
  * Residue = transactions of the campaign in no active match_item (auto, validated or proposed: a
  * proposed one awaits review and is not an orphan). Built once under the planner guard
@@ -19,11 +16,16 @@ FROM transactions t
 WHERE t.campaign_id = $1
   AND NOT EXISTS (SELECT 1 FROM match_items mi WHERE mi.transaction_id = t.id AND mi.active OFFSET 0)`;
 
-/** One orphan anomaly per residue row. $1 campaign, $2 run, $3 job. */
+/**
+ * One orphan anomaly per residue row that is not a duplicate copy (a copy is reported by its
+ * `duplicate` anomaly; its unmatched original stays an orphan). $1 campaign, $2 run, $3 job.
+ */
 export const ORPHANS_SQL = `
 INSERT INTO anomalies (campaign_id, run_id, job_id, type, transaction_ids)
 SELECT $1, $2, $3, CASE r.side WHEN 'ledger' THEN 'orphan_ledger' ELSE 'orphan_bank' END, ARRAY[r.id]
-FROM finalize_residue r ORDER BY r.id`;
+FROM finalize_residue r
+WHERE NOT EXISTS (SELECT 1 FROM finalize_dup d WHERE d.id = r.id)
+ORDER BY r.id`;
 
 /**
  * currency_diff: residue ledger l and bank b with the same non-empty reference_norm, the same
@@ -47,24 +49,38 @@ SELECT $1, $2, $3, 'currency_diff', ARRAY[lid, bid],
 FROM r WHERE lc = 1 AND bc = 1 ORDER BY lid`;
 
 /**
- * duplicate: same dedup_key >= 2 times within one side of the campaign; one anomaly per group,
- * listing the first DUPLICATE_LISTED_MAX ids (by id) and the group size in details.
- * One sort of the campaign by (side, key, id) feeds both the window and the grouping; the key is a
- * sha1 hex string, so it is sorted with COLLATE "C" (byte order; 1M rows: 3.2 s -> 1.8 s vs the locale collation).
+ * Duplicate copies (R23), within one side of the campaign. Two keys:
+ * - content: (currency, amount_minor, booked_on, reference_norm, counterparty_norm, label_norm),
+ *   only for a NON-EMPTY reference_norm (empty never equals empty);
+ * - dedup_key (non-null).
+ * A row is a copy if a lower id shares one of its keys; `orig` = lowest id of that group (the
+ * smaller one if both keys apply, 'content' first on a tie), `n` = that group's size. Groups are
+ * per key, not transitively merged across keys. Window partitions sort the text keys with
+ * COLLATE "C" (byte order: equality is unchanged, the sort is ~1.7x faster than the locale one).
  */
-export const DUPLICATES_SQL = `
-WITH d AS (
-  SELECT t.id, t.side, t.dedup_key COLLATE "C" AS dedup_key,
-         row_number() OVER (PARTITION BY t.side, t.dedup_key COLLATE "C" ORDER BY t.id) AS rn
+export const DUPLICATES_TEMP_SQL = `
+CREATE TEMP TABLE finalize_dup ON COMMIT DROP AS
+WITH c AS (
+  SELECT t.id, min(t.id) OVER w AS orig, count(*) OVER w AS n
+  FROM transactions t WHERE t.campaign_id = $1 AND t.reference_norm <> ''
+  WINDOW w AS (PARTITION BY t.side, t.currency, t.amount_minor, t.booked_on, t.reference_norm COLLATE "C",
+                            t.counterparty_norm COLLATE "C", t.label_norm COLLATE "C")
+), d AS (
+  SELECT t.id, min(t.id) OVER w AS orig, count(*) OVER w AS n
   FROM transactions t WHERE t.campaign_id = $1 AND t.dedup_key IS NOT NULL
-), g AS (
-  SELECT side, dedup_key, count(*) AS n, array_agg(id ORDER BY id) FILTER (WHERE rn <= ${DUPLICATE_LISTED_MAX}) AS ids
-  FROM d GROUP BY side, dedup_key HAVING count(*) > 1
+  WINDOW w AS (PARTITION BY t.side, t.dedup_key COLLATE "C")
+), copies AS (
+  SELECT id, orig, n, 'content' AS key FROM c WHERE orig < id
+  UNION ALL
+  SELECT id, orig, n, 'dedup_key' FROM d WHERE orig < id
 )
+SELECT DISTINCT ON (id) id, orig, n, key FROM copies ORDER BY id, orig, key`;
+
+/** One `duplicate` anomaly per copy: transaction_ids = {copy}, details {of, key, groupSize}. */
+export const DUPLICATES_SQL = `
 INSERT INTO anomalies (campaign_id, run_id, job_id, type, transaction_ids, details)
-SELECT $1, $2, $3, 'duplicate', ids,
-       jsonb_build_object('side', side, 'dedup_key', dedup_key, 'count', n, 'listed', cardinality(ids))
-FROM g ORDER BY ids[1]`;
+SELECT $1, $2, $3, 'duplicate', ARRAY[id], jsonb_build_object('of', orig, 'key', key, 'groupSize', n)
+FROM finalize_dup ORDER BY id`;
 
 /**
  * amount_diff / date_gap: accepted matches (auto | validated) with active items whose amounts
@@ -131,9 +147,11 @@ export async function runFinalize({ pool, logger }: JobContext, job: Job): Promi
     // residue temp table (no index) or join whole sets, where hash joins / seq scans are right.
     await c.query('SET LOCAL enable_seqscan = on');
     await c.query('ANALYZE finalize_residue');
+    await timed('dupCopies', () => c.query(DUPLICATES_TEMP_SQL, [job.campaignId]));
+    await c.query('ANALYZE finalize_dup');
+    await timed('duplicates', () => c.query(DUPLICATES_SQL, ids));
     await timed('orphans', () => c.query(ORPHANS_SQL, ids));
     await timed('currencyDiff', () => c.query(CURRENCY_DIFF_SQL, [...ids, w]));
-    await timed('duplicates', () => c.query(DUPLICATES_SQL, ids));
     await timed('matchDiffs', () => c.query(MATCH_DIFF_SQL, ids));
     const n = await timed('counts', () => campaignCounts(c, job.campaignId));
     const s = { ...n, unmatched: n.imported - n.matched, matchRate: matchRate(n.matched, n.imported) };
