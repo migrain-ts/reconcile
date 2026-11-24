@@ -3,7 +3,7 @@ import type { Job } from '@reconcile/db';
 import type { PoolClient } from 'pg';
 import type { JobContext } from '../runtime.js';
 import { assignBlock, cmpId, GROUP_POOL_MAX, searchGroups } from './assign.js';
-import { inJobTransaction } from './sql.js';
+import { inJobTransaction, notResolvedAnomaly, REJECTED_PAIRS_SQL } from './sql.js';
 
 /**
  * Pass 3 (fuzzy, TypeScript) of one month. Residue = transactions not in an active match_item
@@ -48,10 +48,14 @@ INSERT INTO match_items (match_id, transaction_id, campaign_id, side, active)
 SELECT g.id, i.tx, $1, i.side, true
 FROM unnest($7::bigint[], $8::bigint[], $9::text[]) AS i(ord, tx, side) JOIN g ON g.ord = i.ord`;
 
+/** R26: an `ambiguous` anomaly already resolved with the same transaction_ids is not re-created. */
 const INSERT_ANOMALIES_SQL = `
 INSERT INTO anomalies (campaign_id, run_id, job_id, type, transaction_ids, details)
-SELECT $1, $2, $3, 'ambiguous', ARRAY(SELECT jsonb_array_elements_text(a->'ids')::bigint), a->'details'
-FROM unnest($4::jsonb[]) WITH ORDINALITY AS u(a, ord) ORDER BY ord`;
+SELECT $1, $2, $3, 'ambiguous', i.ids, u.a->'details'
+FROM unnest($4::jsonb[]) WITH ORDINALITY AS u(a, ord)
+CROSS JOIN LATERAL (SELECT ARRAY(SELECT jsonb_array_elements_text(u.a->'ids')::bigint) AS ids) i
+WHERE ${notResolvedAnomaly(`'ambiguous'`, 'i.ids')}
+ORDER BY u.ord`;
 
 /** Ledger rows fetched per cursor round trip (transport only: steps are data-defined days). */
 const PAGE = 1000;
@@ -201,6 +205,8 @@ export interface Pass3Result {
  * then banks sharing a key with a core ledger as N:1 targets (pool = buffered ledgers of the month
  * within w of the bank, any day). An eligible pool > GROUP_POOL_MAX -> 'oversized_group' anomaly,
  * target never group-searched again.
+ * R25: a rejected (ledger, bank) pair (REJECTED_PAIRS_SQL) is never scored as a 1:1 candidate (core
+ * or competitor) and never part of a group. R26: a resolved anomaly is not re-created.
  * Memory: the ledger buffer (4w + 1 days of one currency; evicted by day only, matched/blocked rows
  * stay in it and are skipped) and the bank window (2w + 1 days); never the whole month.
  */
@@ -226,6 +232,11 @@ export async function runPass3(
     await c.query(`DELETE FROM matches WHERE job_id = $1 AND status IN ('auto', 'proposed')`, [job.id]);
     await c.query(`DELETE FROM anomalies WHERE job_id = $1`, [job.id]);
     await c.query(`DECLARE pass3_ledger NO SCROLL CURSOR FOR ${LEDGER_CURSOR_SQL}`, [job.campaignId, month]);
+    // R25: pairs a human rejected are never scored nor grouped (tiny set, read once per job).
+    const rj = await c.query(REJECTED_PAIRS_SQL, [job.campaignId]);
+    const rejectedPairs = new Set(rj.rows.map((r) => `${r.ledger_id}:${r.bank_id}`));
+    const rejected = (ledgerId: string, bankId: string): boolean =>
+      rejectedPairs.size > 0 && rejectedPairs.has(`${ledgerId}:${bankId}`);
 
     let winCur: string | null = null;
     let win: Row[] = [];
@@ -287,6 +298,7 @@ export async function runPass3(
           continue;
         }
         for (const b of cands) {
+          if (rejected(l.id, b.id)) continue;
           const score = scoreCandidate(l, b, f).score;
           if (score < f.proposeScore) continue;
           pairs.push({ ledgerId: l.id, bankId: b.id, score });
@@ -298,6 +310,7 @@ export async function runPass3(
         const targets = [...coreBanks].sort(byAmountThenId); // small: the core's candidate banks
         eachCompetitor((l) => {
           for (const b of candidates(l, targets)) {
+            if (rejected(l.id, b.id)) continue;
             const score = scoreCandidate(l, b, f).score;
             if (score < f.proposeScore) continue;
             pairs.push({ ledgerId: l.id, bankId: b.id, score });
@@ -320,7 +333,10 @@ export async function runPass3(
       }
 
       // Exact-sum groups on the leftovers: a core ledger <- N banks, then a bank <- N core ledgers.
-      const group = (target: Row, pool: Row[], kind: 'one_to_many' | 'many_to_one'): void => {
+      const group = (target: Row, candidates: Row[], kind: 'one_to_many' | 'many_to_one'): void => {
+        // R25: a group's ledger-bank pairs are exactly (target, member) pairs (one side is the target
+        // alone), so dropping members rejected with the target excludes exactly the groups holding one.
+        const pool = candidates.filter((r) => !(kind === 'one_to_many' ? rejected(target.id, r.id) : rejected(r.id, target.id)));
         if (pool.length < 2 || target.noGroup) return;
         const { solutions, overflow } = searchGroups(target, pool, f.maxGroupSize);
         if (overflow) {

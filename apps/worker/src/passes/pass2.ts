@@ -1,7 +1,7 @@
 import { parseRuleSet, type RuleSet } from '@reconcile/core';
 import type { Job } from '@reconcile/db';
 import type { JobContext } from '../runtime.js';
-import { replaceJobMatches } from './sql.js';
+import { notRejectedPair, replaceJobMatches } from './sql.js';
 
 /**
  * Pass 2 (tolerances) of one month, one set-based statement. Params: $1 campaign, $2 month start
@@ -29,6 +29,7 @@ import { replaceJobMatches } from './sql.js';
  * earlier phase is simply excluded by the later one.
  *
  * Planner guard: `NOT EXISTS (... OFFSET 0)` + PASS_SETTINGS, as in pass 1 (stale match_items stats).
+ * R25: a pair a human rejected (notRejectedPair, sql.ts) is not a candidate (nor a competitor).
  */
 export const PASS2_SQL = `
 WITH l AS (
@@ -53,6 +54,7 @@ WITH l AS (
   FROM l JOIN b ON b.currency = l.currency AND b.reference_norm = l.reference_norm
   WHERE abs(l.booked_on - b.booked_on) <= $3::int
     AND abs(l.amount_minor::numeric - b.amount_minor) <= greatest($4::numeric, abs(l.amount_minor::numeric) * $5::numeric)
+    AND ${notRejectedPair('l.id', 'b.id')}
 ), r AS (
   SELECT lid, bid, own,
          count(*) OVER (PARTITION BY lid) AS l_cands,

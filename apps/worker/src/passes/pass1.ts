@@ -1,7 +1,7 @@
 import { parseRuleSet } from '@reconcile/core';
 import type { Job } from '@reconcile/db';
 import type { JobContext } from '../runtime.js';
-import { PASS_SETTINGS, replaceJobMatches } from './sql.js';
+import { notRejectedPair, PASS_SETTINGS, replaceJobMatches } from './sql.js';
 
 /**
  * Pass 1 of one bucket, one set-based statement. Params: $1 campaign, $2 bucket, $3 run, $4 job.
@@ -15,6 +15,8 @@ import { PASS_SETTINGS, replaceJobMatches } from './sql.js';
  * candidate) whatever the match_items statistics: flattened into an anti join, stale stats while the
  * run fills match_items gave seq scans of the whole table, or a quadratic nested loop, per bucket
  * (see also PASS_SETTINGS in sql.ts).
+ * R25: an ordinal pair that a human rejected (notRejectedPair, sql.ts) is dropped after pairing;
+ * both rows stay unmatched for the later passes (which exclude that pair too).
  */
 export const PASS1_SQL = `
 WITH l AS (
@@ -33,6 +35,7 @@ WITH l AS (
   SELECT nextval('matches_id_seq') AS match_id, ledger_id, bank_id
   FROM (SELECT l.id AS ledger_id, b.id AS bank_id
         FROM l JOIN b USING (currency, amount_minor, reference_norm, booked_on, rn)
+        WHERE ${notRejectedPair('l.id', 'b.id')}
         ORDER BY l.id) s
 ), m AS (
   INSERT INTO matches (id, campaign_id, run_id, job_id, pass, score, status, kind)

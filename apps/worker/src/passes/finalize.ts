@@ -1,7 +1,7 @@
 import { parseRuleSet } from '@reconcile/core';
 import { campaignCounts, matchRate, type Job } from '@reconcile/db';
 import type { JobContext } from '../runtime.js';
-import { inJobTransaction } from './sql.js';
+import { inJobTransaction, notResolvedAnomaly } from './sql.js';
 
 /**
  * Residue = transactions of the campaign in no active match_item (auto, validated or proposed: a
@@ -25,6 +25,7 @@ INSERT INTO anomalies (campaign_id, run_id, job_id, type, transaction_ids)
 SELECT $1, $2, $3, CASE r.side WHEN 'ledger' THEN 'orphan_ledger' ELSE 'orphan_bank' END, ARRAY[r.id]
 FROM finalize_residue r
 WHERE NOT EXISTS (SELECT 1 FROM finalize_dup d WHERE d.id = r.id)
+  AND ${notResolvedAnomaly(`CASE r.side WHEN 'ledger' THEN 'orphan_ledger' ELSE 'orphan_bank' END`, 'ARRAY[r.id]')}
 ORDER BY r.id`;
 
 /**
@@ -46,7 +47,7 @@ WITH c AS (
 INSERT INTO anomalies (campaign_id, run_id, job_id, type, transaction_ids, details)
 SELECT $1, $2, $3, 'currency_diff', ARRAY[lid, bid],
        jsonb_build_object('ledger_currency', lcur, 'bank_currency', bcur, 'amount_minor', amount_minor, 'date_gap_days', days)
-FROM r WHERE lc = 1 AND bc = 1 ORDER BY lid`;
+FROM r WHERE lc = 1 AND bc = 1 AND ${notResolvedAnomaly(`'currency_diff'`, 'ARRAY[r.lid, r.bid]')} ORDER BY lid`;
 
 /**
  * Duplicate copies (R23), within one side of the campaign. Two keys:
@@ -79,8 +80,8 @@ SELECT DISTINCT ON (id) id, orig, n, key FROM copies ORDER BY id, orig, key`;
 /** One `duplicate` anomaly per copy: transaction_ids = {copy}, details {of, key, groupSize}. */
 export const DUPLICATES_SQL = `
 INSERT INTO anomalies (campaign_id, run_id, job_id, type, transaction_ids, details)
-SELECT $1, $2, $3, 'duplicate', ARRAY[id], jsonb_build_object('of', orig, 'key', key, 'groupSize', n)
-FROM finalize_dup ORDER BY id`;
+SELECT $1, $2, $3, 'duplicate', ARRAY[f.id], jsonb_build_object('of', f.orig, 'key', f.key, 'groupSize', f.n)
+FROM finalize_dup f WHERE ${notResolvedAnomaly(`'duplicate'`, 'ARRAY[f.id]')} ORDER BY f.id`;
 
 /**
  * amount_diff / date_gap: accepted matches (auto | validated) with active items whose amounts
@@ -104,9 +105,9 @@ WITH s AS (
   SELECT 'date_gap', * FROM s WHERE date_gap <> 0
 )
 INSERT INTO anomalies (campaign_id, run_id, job_id, type, transaction_ids, details)
-SELECT $1, $2, $3, type, ids,
-       jsonb_build_object('match_id', match_id, 'amount_delta_minor', amount_delta, 'date_gap_days', date_gap)
-FROM a ORDER BY type, match_id`;
+SELECT $1, $2, $3, a.type, a.ids,
+       jsonb_build_object('match_id', a.match_id, 'amount_delta_minor', a.amount_delta, 'date_gap_days', a.date_gap)
+FROM a WHERE ${notResolvedAnomaly('a.type', 'a.ids')} ORDER BY a.type, a.match_id`;
 
 const RUN_STATS_SQL = `
 INSERT INTO run_stats (run_id, imported, matched, unmatched, anomalies, match_rate, duration_ms)
@@ -121,6 +122,8 @@ ON CONFLICT (run_id) DO UPDATE SET imported = EXCLUDED.imported, matched = EXCLU
  * per-job advisory lock): delete this job's own anomalies except `ambiguous` (pass 3 owns those,
  * finalize never touches them), build the residue, insert orphan / currency_diff / duplicate /
  * amount_diff / date_gap anomalies, upsert run_stats. Set-based SQL only, nothing streamed to Node.
+ * R26: none of these is inserted when the campaign already has a resolved anomaly of the same type
+ * and transaction_ids (notResolvedAnomaly, sql.ts).
  * Replay gives the same anomalies. The run status is refreshed by the runtime once this job is
  * terminal (refreshRunStatus needs every job of the run done or failed, this one included).
  */
