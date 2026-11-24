@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool } from 'pg';
 import { withTestDb } from '@reconcile/db/testing';
-import { DuplicateImportError, importFile, registerImport } from './importFile.js';
+import { ConcurrentImportError, DuplicateImportError, ImportFileChangedError, importFile, registerImport } from './importFile.js';
 import { presets } from './presets.js';
 
 const profile = presets.csvUs;
@@ -138,6 +138,79 @@ describe('importFile', () => {
       expect(r.inserted).toBe(5);
       const { rows } = await pool.query('SELECT external_id FROM transactions WHERE import_id=$1 ORDER BY id', [importId]);
       expect(rows.map((x) => x.external_id)).toEqual(labels);
+    }));
+
+  it('two overlapping runs of one import: the stale one gets ConcurrentImportError, no duplicates', () =>
+    withTestDb(async (pool) => {
+      const file = await writeCsv('d.csv', 5000, 200);
+      const clean = await setup(pool, file);
+      await importFile(pool, { importId: clean, filePath: file, profile, batchSize: 1000 });
+      const id = await setup(pool, file);
+      let reached!: () => void;
+      const atHook = new Promise<void>((r) => (reached = r));
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      let first = true;
+      // A commits one batch then stalls (lost lease); B resumes and finishes; A wakes up stale.
+      const a = importFile(pool, {
+        importId: id,
+        filePath: file,
+        profile,
+        batchSize: 1000,
+        onBatchCommitted: async () => {
+          if (!first) return;
+          first = false;
+          reached();
+          await gate;
+        },
+      });
+      const aOutcome = a.then(() => null, (e: unknown) => e);
+      await atHook;
+      const b = await importFile(pool, { importId: id, filePath: file, profile, batchSize: 1000 });
+      expect(b.skippedAlreadyCommitted).toBe(1000);
+      release();
+      expect(await aOutcome).toBeInstanceOf(ConcurrentImportError);
+      expect(await checksum(pool, id)).toEqual(await checksum(pool, clean));
+    }));
+
+  it('is a no-op on a done import', () =>
+    withTestDb(async (pool) => {
+      const file = await writeCsv('e.csv', 100);
+      const id = await setup(pool, file);
+      await importFile(pool, { importId: id, filePath: file, profile, batchSize: 50 });
+      await pool.query(`UPDATE imports SET status='done' WHERE id=$1`, [id]);
+      const r = await importFile(pool, { importId: id, filePath: file, profile, batchSize: 50 });
+      expect(r).toEqual({ inserted: 0, errors: 0, skippedAlreadyCommitted: 0 });
+      const s = await pool.query('SELECT status FROM imports WHERE id=$1', [id]);
+      expect(s.rows[0].status).toBe('done');
+      expect((await checksum(pool, id)).n).toBe(100);
+    }));
+
+  it('refuses to resume when the file changed, resumes when unchanged', () =>
+    withTestDb(async (pool) => {
+      const file = await writeCsv('f.csv', 3000);
+      const id = await setup(pool, file);
+      const crash = {
+        importId: id,
+        filePath: file,
+        profile,
+        batchSize: 1000,
+        onBatchCommitted: () => {
+          throw new Error('crash');
+        },
+      };
+      await expect(importFile(pool, crash)).rejects.toThrow('crash');
+      const { appendFile } = await import('node:fs/promises');
+      await appendFile(file, 'Z1,1.00,EUR,01/02/2025,r,c,l\n');
+      await expect(importFile(pool, { importId: id, filePath: file, profile, batchSize: 1000 })).rejects.toBeInstanceOf(
+        ImportFileChangedError,
+      );
+      const file2 = await writeCsv('g.csv', 3000);
+      const id2 = await setup(pool, file2);
+      await expect(importFile(pool, { ...crash, importId: id2, filePath: file2 })).rejects.toThrow('crash');
+      const r = await importFile(pool, { importId: id2, filePath: file2, profile, batchSize: 1000 });
+      expect(r.skippedAlreadyCommitted).toBe(1000);
+      expect((await checksum(pool, id2)).n).toBe(3000);
     }));
 
   it('stays under 150 MB RSS growth on a 500k-line file', async () => {

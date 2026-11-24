@@ -16,6 +16,20 @@ export class DuplicateImportError extends Error {
   }
 }
 
+export class ConcurrentImportError extends Error {
+  constructor(message = 'import was modified by another run') {
+    super(message);
+    this.name = 'ConcurrentImportError';
+  }
+}
+
+export class ImportFileChangedError extends Error {
+  constructor(message = 'file changed since the import started; cannot resume') {
+    super(message);
+    this.name = 'ImportFileChangedError';
+  }
+}
+
 export interface ImportOptions {
   importId: string;
   filePath: string;
@@ -64,16 +78,26 @@ function esc(v: string | null): string {
 
 const RAW_MAX = 2000;
 
+/** Truncates without leaving a lone high surrogate at the end. */
+function clip(s: string): string {
+  if (s.length <= RAW_MAX) return s;
+  const cut = s.charCodeAt(RAW_MAX - 1);
+  return s.slice(0, cut >= 0xd800 && cut <= 0xdbff ? RAW_MAX - 1 : RAW_MAX);
+}
+
 export async function importFile(pool: Pool, opts: ImportOptions): Promise<ImportResult> {
   const { importId, filePath, profile, batchSize } = opts;
   const { rows } = await pool.query(
-    `UPDATE imports SET status = 'running' WHERE id = $1
-     RETURNING campaign_id, side, rows_committed`,
+    'SELECT campaign_id, side, rows_committed, status, sha256 FROM imports WHERE id = $1',
     [importId],
   );
   if (!rows[0]) throw new Error(`import ${importId} not found`);
+  if (rows[0].status === 'done') return { inserted: 0, errors: 0, skippedAlreadyCommitted: 0 };
   const { campaign_id: campaignId, side } = rows[0] as { campaign_id: string; side: Side };
   const alreadyCommitted = Number(rows[0].rows_committed);
+  if (alreadyCommitted > 0 && (await sha256File(filePath)) !== rows[0].sha256) throw new ImportFileChangedError();
+  await pool.query(`UPDATE imports SET status = 'running' WHERE id = $1`, [importId]);
+  let expected = alreadyCommitted; // rows_committed value this run expects to find in the DB
 
   const result: ImportResult = { inserted: 0, errors: 0, skippedAlreadyCommitted: 0 };
   let copyLines: string[] = [];
@@ -85,8 +109,11 @@ export async function importFile(pool: Pool, opts: ImportOptions): Promise<Impor
   const flush = async (): Promise<void> => {
     if (consumed === 0) return;
     const client = await pool.connect();
+    let broken: Error | undefined;
     try {
       await client.query('BEGIN');
+      const cur = await client.query('SELECT rows_committed FROM imports WHERE id = $1 FOR UPDATE', [importId]);
+      if (Number(cur.rows[0]?.rows_committed) !== expected) throw new ConcurrentImportError();
       if (copyLines.length > 0) {
         const sink = client.query(
           copyFrom(
@@ -110,11 +137,14 @@ export async function importFile(pool: Pool, opts: ImportOptions): Promise<Impor
       }
       await client.query('UPDATE imports SET rows_committed = $2 WHERE id = $1', [importId, lastRow]);
       await client.query('COMMIT');
+      expected = lastRow;
     } catch (e) {
-      await client.query('ROLLBACK').catch(() => {});
+      const rollbackFailed = await client.query('ROLLBACK').then(() => false, () => true);
+      // Discard the connection unless the failure was a clean, rolled-back logical conflict.
+      broken = rollbackFailed || !(e instanceof ConcurrentImportError) ? (e as Error) : undefined;
       throw e;
     } finally {
-      client.release();
+      client.release(broken);
     }
     result.inserted += copyLines.length;
     result.errors += errLines.length;
@@ -153,7 +183,7 @@ export async function importFile(pool: Pool, opts: ImportOptions): Promise<Impor
           ].join('\t') + '\n',
         );
       } else {
-        errLines.push({ line: row.rowNumber, message: n.error, raw: JSON.stringify(row.record).slice(0, RAW_MAX) });
+        errLines.push({ line: row.rowNumber, message: n.error, raw: clip(JSON.stringify(row.record)) });
       }
     }
     consumed++;
