@@ -28,13 +28,13 @@ export async function withTestDb(fn: (pool: pg.Pool) => Promise<void>): Promise<
   try {
     await admin.query(`CREATE DATABASE ${name}`);
     pool = new pg.Pool({ connectionString: url.toString(), max: 4 });
-    // DROP ... WITH (FORCE) below may kill a connection still closing after pool.end() (57P01);
-    // without a listener the pool re-emits it as an uncaught error.
-    pool.on('error', () => {});
     await runMigrations(pool);
     await fn(pool);
   } finally {
     // Independent cleanup steps: one failure must not skip the others nor mask fn's error.
+    // Teardown only: DROP ... WITH (FORCE) may kill a connection still closing after pool.end()
+    // (57P01), which the pool would re-emit as an uncaught error. Errors during fn stay visible.
+    pool?.on('error', () => {});
     await Promise.resolve(pool?.end()).catch(() => {});
     await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`).catch(() => {});
     await admin.end().catch(() => {});

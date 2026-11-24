@@ -11,15 +11,14 @@ import { replaceJobMatches } from './sql.js';
  * same currency, same reference_norm, |l.date - b.date| <= w and
  * |l.amount - b.amount| <= max(amountAbsMinor, amountPct * |l.amount|), computed in numeric (exact
  * decimal: no float, no rounding; amountPct is a fraction, 0.01 = 1%).
- * Matched: only mutual unique bests. Candidates rank by (|delta amount|, |delta days|); a pair is
- * kept when it is rank 1 for its ledger AND for its bank and neither has another candidate at that
- * same (delta amount, delta days) level. A tie at the best level matches nothing (left to pass 3);
- * so no id tie-break is ever needed and the result is deterministic.
+ * Matched (ruling R19): only a pair whose ledger has exactly one candidate bank AND whose bank has
+ * exactly one candidate ledger. Any second in-tolerance candidate on either side, however much
+ * worse, matches nothing (ambiguous, left to pass 3); no ranking or tie-break, deterministic.
  *
  * Ranges. The job owns ledger rows booked in [m0, m1) (m1 = next month start); only those are
  * matched. Their bank candidates lie in [m0 - w, m1 + w). Every ledger that competes for one of
- * those banks lies in [m0 - 2w, m1 + 2w), so that wider ledger range is read for the bank ranking
- * (a ledger of the adjacent month can make a bank ambiguous).
+ * those banks lies in [m0 - 2w, m1 + 2w), so that wider ledger range is read to count each bank's candidates
+ * (a ledger of the adjacent month counts as a second candidate of a bank).
  * Parity safety (planner.ts): pass2 jobs of one phase have months of equal parity, i.e. at least
  * two calendar months apart, so between two same-phase months m and m+2 lies a whole month of
  * >= 28 days >= 2w (w <= 14, validated by the rule set). Hence two concurrent jobs never write the
@@ -50,23 +49,19 @@ WITH l AS (
     AND NOT EXISTS (SELECT 1 FROM match_items mi WHERE mi.transaction_id = t.id AND mi.active OFFSET 0)
 ), c AS (
   SELECT l.id AS lid, b.id AS bid,
-         l.booked_on >= $2::date AND l.booked_on < ($2::date + interval '1 month')::date AS own,
-         abs(l.amount_minor::numeric - b.amount_minor) AS da,
-         abs(l.booked_on - b.booked_on) AS dd
+         l.booked_on >= $2::date AND l.booked_on < ($2::date + interval '1 month')::date AS own
   FROM l JOIN b ON b.currency = l.currency AND b.reference_norm = l.reference_norm
   WHERE abs(l.booked_on - b.booked_on) <= $3::int
     AND abs(l.amount_minor::numeric - b.amount_minor) <= greatest($4::numeric, abs(l.amount_minor::numeric) * $5::numeric)
 ), r AS (
   SELECT lid, bid, own,
-         rank() OVER (PARTITION BY lid ORDER BY da, dd) AS l_rank,
-         count(*) OVER (PARTITION BY lid, da, dd) AS l_ties,
-         rank() OVER (PARTITION BY bid ORDER BY da, dd) AS b_rank,
-         count(*) OVER (PARTITION BY bid, da, dd) AS b_ties
+         count(*) OVER (PARTITION BY lid) AS l_cands,
+         count(*) OVER (PARTITION BY bid) AS b_cands
   FROM c
 ), p AS MATERIALIZED (
   SELECT nextval('matches_id_seq') AS match_id, ledger_id, bank_id
   FROM (SELECT lid AS ledger_id, bid AS bank_id FROM r
-        WHERE own AND l_rank = 1 AND l_ties = 1 AND b_rank = 1 AND b_ties = 1
+        WHERE own AND l_cands = 1 AND b_cands = 1
         ORDER BY lid) s
 ), m AS (
   INSERT INTO matches (id, campaign_id, run_id, job_id, pass, score, status, kind)

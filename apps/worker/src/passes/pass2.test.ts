@@ -121,27 +121,28 @@ describe('runPass2', () => {
       expect(await runPass2(ctx(pool), job(runId, campaignId, FEB))).toEqual({ matched: 0 });
     }));
 
-  it('strictly best mutual candidate wins: smallest |amount diff|, then smallest |date diff|', () =>
+  it('a second in-tolerance candidate on either side blocks the match, however much worse (R19)', () =>
     withTestDb(async (pool) => {
       const { campaignId, runId } = await setupRun(pool);
-      // ref A: bank prefers l2 (diff 5 < 20), l2 prefers the bank -> (l2, bA); l1 left over.
+      // Bank with 2 ledgers: diff 5 vs diff 20 -> no match.
       await tx(pool, campaignId, { side: 'ledger', ref: 'A', amount: 10_020 });
-      const l2 = await tx(pool, campaignId, { side: 'ledger', ref: 'A', amount: 10_005 });
-      const bA = await tx(pool, campaignId, { side: 'bank', ref: 'A', amount: 10_000 });
-      // ref B: same amount diff, dates 1 vs 3 days -> the closer date.
-      const lB = await tx(pool, campaignId, { side: 'ledger', ref: 'B', amount: 10_000 });
-      await tx(pool, campaignId, { side: 'bank', ref: 'B', amount: 10_010, date: '2025-02-13' });
-      const bB = await tx(pool, campaignId, { side: 'bank', ref: 'B', amount: 10_010, date: '2025-02-09' });
-      // ref C: l3 best for both banks; bank c2's best is l3 but l3's best is c1 -> only (l3, c1).
-      const l3 = await tx(pool, campaignId, { side: 'ledger', ref: 'C', amount: 10_000 });
-      const c1 = await tx(pool, campaignId, { side: 'bank', ref: 'C', amount: 10_001 });
-      await tx(pool, campaignId, { side: 'bank', ref: 'C', amount: 10_002 });
-      expect(await runPass2(ctx(pool), job(runId, campaignId, FEB))).toEqual({ matched: 3 });
-      expect(await pairs(pool)).toEqual([
-        { l: l2, b: bA },
-        { l: lB, b: bB },
-        { l: l3, b: c1 },
-      ]);
+      await tx(pool, campaignId, { side: 'ledger', ref: 'A', amount: 10_005 });
+      await tx(pool, campaignId, { side: 'bank', ref: 'A', amount: 10_000 });
+      // Ledger with 2 banks: diff 5 vs diff 20 -> no match.
+      await tx(pool, campaignId, { side: 'ledger', ref: 'B', amount: 10_000 });
+      await tx(pool, campaignId, { side: 'bank', ref: 'B', amount: 10_005 });
+      await tx(pool, campaignId, { side: 'bank', ref: 'B', amount: 10_020 });
+      // Same amount, dates 1 vs 3 days -> no match either.
+      await tx(pool, campaignId, { side: 'ledger', ref: 'C', amount: 10_000 });
+      await tx(pool, campaignId, { side: 'bank', ref: 'C', date: '2025-02-13' });
+      await tx(pool, campaignId, { side: 'bank', ref: 'C', date: '2025-02-09' });
+      // Control: out-of-tolerance extras (diff 150, 5 days) do not count as candidates.
+      const l = await tx(pool, campaignId, { side: 'ledger', ref: 'D', amount: 10_000 });
+      const b = await tx(pool, campaignId, { side: 'bank', ref: 'D', amount: 10_005 });
+      await tx(pool, campaignId, { side: 'bank', ref: 'D', amount: 10_150 });
+      await tx(pool, campaignId, { side: 'ledger', ref: 'D', amount: 10_005, date: '2025-02-15' });
+      expect(await runPass2(ctx(pool), job(runId, campaignId, FEB))).toEqual({ matched: 1 });
+      expect(await pairs(pool)).toEqual([{ l, b }]);
     }));
 
   it('bank 1 day into the next month matches from the previous month job, not from its own month job', () =>
