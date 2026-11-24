@@ -15,6 +15,24 @@ All functions are pure and deterministic. Money is `bigint` minor units; no floa
 - `bucketOf(currency, amountMinor, buckets)`: stable sha1-based hash, `0 <= b < buckets`; throws if `buckets` is not a positive integer.
 - `computeDedupKey(tx)`: sha1 hex over the normalised fields (JSON-encoded, so field boundaries are unambiguous).
 
+### core / rules & scoring (`src/rules.ts`, `src/score.ts`)
+
+- `ruleSetSchema` (Zod) / `RuleSet` / `parseRuleSet(input)` (throws on invalid). Rejected: `dateWindowDays` (tolerance or fuzzy) not an int in 0..14, weights not summing to 1 within 1e-9, thresholds not ordered `0 <= proposeScore <= autoAcceptScore <= 1`, non-positive `amountScaleMinor`.
+- `defaultRuleSet`:
+
+| Key | Value |
+|---|---|
+| version / buckets | 1 / 64 |
+| exact | `{ enabled: true }` |
+| tolerance | `amountAbsMinor 100, amountPct 0, dateWindowDays 3` |
+| fuzzy | `dateWindowDays 7, maxBlockSize 2000, maxGroupSize 5, amountScaleMinor 500` |
+| fuzzy.weights | amount .35, date .15, reference .20, counterparty .15, label .15 |
+| fuzzy thresholds | `autoAcceptScore .95, proposeScore .70, ambiguityDelta .05` |
+
+- `similarity(a, b)`: mean of Dice on character trigrams and Dice on word-token sets, in [0,1], symmetric.
+- `scoreCandidate(l, b, fuzzyCfg)`: weighted sum of components, divided by the weight total, capped at 1. Different currencies: score 0, all components 0. Amount = `max(0, 1 - |delta| / amountScaleMinor)` (bigint delta, converted to Number only for the ratio). Date = `max(0, 1 - |days| / dateWindowDays)`, days from the `YYYY-MM-DD` strings in UTC. Reference = 1 if equal and non-empty, else 0. Counterparty/label = `similarity`.
+- Empty-string rule: an empty never equals an empty. `similarity('', '') === 0` and empty reference/counterparty/label components are 0 even if both sides are empty.
+
 ## packages/db
 
 ## packages/ingest
