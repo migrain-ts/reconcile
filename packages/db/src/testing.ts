@@ -28,6 +28,9 @@ export async function withTestDb(fn: (pool: pg.Pool) => Promise<void>): Promise<
   try {
     await admin.query(`CREATE DATABASE ${name}`);
     pool = new pg.Pool({ connectionString: url.toString(), max: 4 });
+    // DROP ... WITH (FORCE) below may kill a connection still closing after pool.end() (57P01);
+    // without a listener the pool re-emits it as an uncaught error.
+    pool.on('error', () => {});
     await runMigrations(pool);
     await fn(pool);
   } finally {
