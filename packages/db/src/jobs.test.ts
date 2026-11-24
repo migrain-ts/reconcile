@@ -121,6 +121,41 @@ describe('jobs queue', () => {
       expect((await row(pool, j!.id)).status).toBe('done');
     }));
 
+  it('old owner is a no-op after another worker reclaimed the job', () =>
+    withTestDb(async (pool) => {
+      await enqueue(pool, [job()]);
+      const a = await claimNext(pool, 'w1', 60, 3);
+      await expire(pool, a!.id);
+      const b = await claimNext(pool, 'w2', 60, 3);
+      const before = await row(pool, b!.id);
+      expect(await heartbeat(pool, a!.id, 'w1', 60)).toBe(false);
+      await complete(pool, a!.id, 'w1');
+      await fail(pool, a!.id, 'w1', 'late', 3);
+      expect(await row(pool, b!.id)).toEqual(before);
+    }));
+
+  it('a phase-1 job reaped to failed lifts the phase-2 barrier', () =>
+    withTestDb(async (pool) => {
+      await enqueue(pool, [job({ phase: 1 }), job({ phase: 2, kind: 'pass2' })]);
+      const p1 = await claimNext(pool, 'w1', 60, 1);
+      expect(await claimNext(pool, 'w2', 60, 1)).toBeNull();
+      await expire(pool, p1!.id);
+      expect(await claimNext(pool, 'w2', 60, 1)).toMatchObject({ phase: 2 });
+      expect((await row(pool, p1!.id)).status).toBe('failed');
+    }));
+
+  it('forged running+expired job at maxAttempts is never claimed', () =>
+    withTestDb(async (pool) => {
+      await enqueue(pool, [job()]);
+      const a = await claimNext(pool, 'w1', 60, 2);
+      await pool.query(
+        `UPDATE jobs SET attempts = 2, lease_until = now() - interval '1 second' WHERE id = $1`,
+        [a!.id],
+      );
+      expect(await claimNext(pool, 'w2', 60, 2)).toBeNull();
+      expect(await row(pool, a!.id)).toMatchObject({ status: 'failed', attempts: 2 });
+    }));
+
   it('fail requeues until maxAttempts then fails', () =>
     withTestDb(async (pool) => {
       await enqueue(pool, [job()]);

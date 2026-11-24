@@ -57,7 +57,8 @@ export async function claimNext(
        lease_until = now() + make_interval(secs => $2), heartbeat_at = now()
      WHERE id = (
        SELECT j.id FROM jobs j
-       WHERE (j.status = 'queued' OR (j.status = 'running' AND j.lease_until < now()))
+       WHERE (j.status = 'queued'
+              OR (j.status = 'running' AND j.lease_until < now() AND j.attempts < $3))
          AND (j.run_id IS NULL OR NOT EXISTS (
            SELECT 1 FROM jobs b
            WHERE b.run_id = j.run_id AND b.phase < j.phase AND b.status IN ('queued', 'running')))
@@ -65,7 +66,7 @@ export async function claimNext(
        LIMIT 1
        FOR UPDATE OF j SKIP LOCKED)
      RETURNING id, run_id, campaign_id, kind, phase, params, attempts`,
-    [workerId, leaseSeconds],
+    [workerId, leaseSeconds, maxAttempts],
   );
   const r = rows[0];
   if (!r) return null;
@@ -97,7 +98,7 @@ export async function heartbeat(
 
 export async function complete(pool: Pool, jobId: string, workerId: string): Promise<void> {
   await pool.query(
-    `UPDATE jobs SET status = 'done', lease_until = NULL
+    `UPDATE jobs SET status = 'done', lease_until = NULL, error = NULL
      WHERE id = $1 AND worker_id = $2 AND status = 'running'`,
     [jobId, workerId],
   );

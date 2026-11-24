@@ -58,6 +58,7 @@ Postgres-backed queue on the `jobs` table. API: `enqueue` (one INSERT, Pool or P
 - Claim: single `UPDATE ... WHERE id = (SELECT ... ORDER BY phase, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING`; candidates are `queued` or `running` with `lease_until < now()`. Sets worker_id, lease_until, heartbeat_at, attempts + 1.
 - Phase barrier: a job with a `run_id` is claimable only if no job of the same run with a lower phase is `queued` or `running` (`done`/`failed` are terminal and lift it). Jobs with `run_id` null (imports) have no barrier. A running job with an expired lease still blocks until it is reclaimed or failed.
 - Lease/heartbeat: the worker owns the job while `worker_id` matches, status is `running` and the lease is unexpired. `heartbeat` returns false otherwise (lost lease); `complete`/`fail` are no-ops unless worker_id matches and status is `running`.
+- `workerId` must be unique per concurrent execution slot (e.g. `<pid>-<slot>`): ownership is checked by worker_id only. `complete`/`fail` still succeed after lease expiry as long as nobody reclaimed the job (at-least-once semantics). The claim itself also enforces `attempts < maxAttempts` on expired leases, so attempts never exceed the bound.
 
 ## packages/ingest
 
