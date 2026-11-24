@@ -206,6 +206,52 @@ describe('runPass3', () => {
       expect(a[0].details).toEqual({ reason: 'ambiguous_group', target: b, groups: [[ls[0], ls[1], ls[2]], [ls[0], ls[3]]] });
     }));
 
+  it('N:1 over several days: 3 ledgers on 3 days sum to one bank -> one many_to_one match, for pages 1, 3, 1000', () =>
+    withTestDb(async (pool) => {
+      const { campaignId, runId } = await setupRun(pool);
+      const ls = [];
+      for (const [amount, date] of [
+        [1_000, '2025-02-10'],
+        [2_000, '2025-02-12'],
+        [3_000, '2025-02-14'],
+      ] as const) {
+        ls.push(await tx(pool, campaignId, { side: 'ledger', amount, date, ref: 'G1', cp: `c${amount}` }));
+      }
+      const b = await tx(pool, campaignId, { side: 'bank', amount: 6_000, date: '2025-02-12', ref: 'G1', cp: 'bank' });
+      for (const page of [1, 3, 1000]) {
+        expect(await runPass3(ctx(pool), job(runId, campaignId, FEB), { page })).toEqual({
+          auto: 0,
+          proposed: 1,
+          ambiguous: 0,
+          oversizedBlocks: 0,
+          oversizedGroups: 0,
+        });
+        expect(await matches(pool)).toEqual([
+          { pass: 3, status: 'proposed', kind: 'many_to_one', job_id: '4000', run_id: runId, l: ls, b: [b] },
+        ]);
+      }
+    }));
+
+  it('N:1 over several days with two valid combinations -> no match, one ambiguous_group anomaly', () =>
+    withTestDb(async (pool) => {
+      const { campaignId, runId } = await setupRun(pool);
+      const ls = [];
+      for (const [amount, date] of [
+        [1_000, '2025-02-10'],
+        [2_000, '2025-02-11'],
+        [3_000, '2025-02-12'],
+        [5_000, '2025-02-13'],
+      ] as const) {
+        ls.push(await tx(pool, campaignId, { side: 'ledger', amount, date, ref: 'G2', cp: `c${amount}` }));
+      }
+      const b = await tx(pool, campaignId, { side: 'bank', amount: 6_000, date: '2025-02-12', ref: 'G2', cp: 'bank' });
+      expect(await runPass3(ctx(pool), job(runId, campaignId, FEB), { page: 1 })).toMatchObject({ proposed: 0, ambiguous: 1 });
+      expect(await matches(pool)).toEqual([]);
+      const a = await anomalies(pool);
+      expect(a).toHaveLength(1);
+      expect(a[0].details).toEqual({ reason: 'ambiguous_group', target: b, groups: [[ls[0], ls[1], ls[2]], [ls[0], ls[3]]] });
+    }));
+
   it('more than 20 eligible group members -> oversizedGroups + oversized_group anomaly, no match', () =>
     withTestDb(async (pool) => {
       const { campaignId, runId } = await setupRun(pool);

@@ -198,10 +198,11 @@ export interface Pass3Result {
  * pairs; only core ledgers are matched (a competitor's pair may take its bank first and is decided
  * on its own day). An ambiguous group with a core ledger -> anomaly, all its rows blocked; one
  * without core ledger is left to its own day. Then exact-sum groups: core ledgers as 1:N targets,
- * then banks sharing a key with a core ledger as N:1 targets (pool = core ledgers). An eligible pool
- * > GROUP_POOL_MAX -> 'oversized_group' anomaly, target never group-searched again.
- * Memory: the ledger buffer (4w + 1 days of one currency, matched/blocked rows dropped) and the bank
- * window (2w + 1 days); never the whole month.
+ * then banks sharing a key with a core ledger as N:1 targets (pool = buffered ledgers of the month
+ * within w of the bank, any day). An eligible pool > GROUP_POOL_MAX -> 'oversized_group' anomaly,
+ * target never group-searched again.
+ * Memory: the ledger buffer (4w + 1 days of one currency; evicted by day only, matched/blocked rows
+ * stay in it and are skipped) and the bank window (2w + 1 days); never the whole month.
  */
 export async function runPass3(
   { pool, logger }: JobContext,
@@ -334,10 +335,18 @@ export async function runPass3(
           out.ambiguous++;
         }
       };
-      // Only banks sharing a key with a core ledger can be in a group (index kept small).
+      // Targets: banks sharing a key with a core ledger (index kept small). A group is thus searched
+      // at the latest on the day of its earliest member.
       const ledgerIdx = keyIndex(core.filter((l) => !l.used && !l.blocked));
       const bankIdx = keyIndex(banks.filter((b) => !b.used && !b.blocked && keysOf(b).some((k) => ledgerIdx.has(k))));
       for (const l of core) if (!l.used && !l.blocked) group(l, keyPool(bankIdx, l, w), 'one_to_many');
+      // N:1 pool: every buffered ledger (core + lookbehind/lookahead, all of this month by the cursor)
+      // with a target key. A bank is within w of d, so its members (within w of it) lie in
+      // [d - 2w, d + 2w], fully buffered: the pool does not depend on the fetch size. Members of later
+      // days are marked used, so their own step skips them.
+      eachCompetitor((l) => {
+        for (const k of keysOf(l)) if (bankIdx.has(k)) (ledgerIdx.get(k) ?? ledgerIdx.set(k, []).get(k)!).push(l);
+      });
       const targets = sortRows(new Set([...bankIdx.values()].flat()));
       for (const b of targets) if (!b.used && !b.blocked) group(b, keyPool(ledgerIdx, b, w), 'many_to_one');
 
