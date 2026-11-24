@@ -50,6 +50,15 @@ All functions are pure and deterministic. Money is `bigint` minor units; no floa
 
 - `withTestDb(fn)` (import from `@reconcile/db/testing`): creates a fresh database on a shared Postgres 17 testcontainer, runs migrations, calls `fn(pool)`, drops the database. The container is started once per vitest run by `@reconcile/db/globalSetup` (env `RECONCILE_TEST_PG_URL`); without that globalSetup it is started lazily once per process. Other packages can add `globalSetup: ['@reconcile/db/globalSetup']` to share one container.
 
+### db / jobs queue (`src/jobs.ts`)
+
+Postgres-backed queue on the `jobs` table. API: `enqueue` (one INSERT, Pool or PoolClient), `claimNext`, `heartbeat`, `complete`, `fail`.
+
+- State machine: `queued -> running -> done`; `running -> queued` on `fail` (attempts < maxAttempts) or `-> failed` (attempts >= maxAttempts); a `running` job whose lease expired is either re-claimed (`running -> running`, attempts + 1) or, if attempts >= maxAttempts, set `failed` ('lease expired after max attempts') by `claimNext` before it selects.
+- Claim: single `UPDATE ... WHERE id = (SELECT ... ORDER BY phase, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING`; candidates are `queued` or `running` with `lease_until < now()`. Sets worker_id, lease_until, heartbeat_at, attempts + 1.
+- Phase barrier: a job with a `run_id` is claimable only if no job of the same run with a lower phase is `queued` or `running` (`done`/`failed` are terminal and lift it). Jobs with `run_id` null (imports) have no barrier. A running job with an expired lease still blocks until it is reclaimed or failed.
+- Lease/heartbeat: the worker owns the job while `worker_id` matches, status is `running` and the lease is unexpired. `heartbeat` returns false otherwise (lost lease); `complete`/`fail` are no-ops unless worker_id matches and status is `running`.
+
 ## packages/ingest
 
 ## packages/bench

@@ -1,0 +1,139 @@
+import type { Pool } from 'pg';
+import { describe, expect, it } from 'vitest';
+import { claimNext, complete, enqueue, fail, heartbeat } from './jobs.js';
+import type { NewJob } from './jobs.js';
+import { withTestDb } from './testing.js';
+
+const job = (over: Partial<NewJob> = {}): NewJob => ({
+  runId: '1',
+  campaignId: '1',
+  kind: 'pass1',
+  phase: 1,
+  params: { a: 1 },
+  ...over,
+});
+
+const row = async (pool: Pool, id: string) =>
+  (await pool.query('SELECT * FROM jobs WHERE id = $1', [id])).rows[0];
+const expire = (pool: Pool, id: string) =>
+  pool.query(`UPDATE jobs SET lease_until = now() - interval '1 second' WHERE id = $1`, [id]);
+
+describe('jobs queue', () => {
+  it('8 concurrent claimers claim each of 100 jobs exactly once', () =>
+    withTestDb(async (pool) => {
+      await enqueue(pool, Array.from({ length: 100 }, () => job({ runId: null, kind: 'import', phase: 0 })));
+      const claimed: string[] = [];
+      await Promise.all(
+        Array.from({ length: 8 }, async (_, w) => {
+          for (;;) {
+            const j = await claimNext(pool, `w${w}`, 60, 3);
+            if (!j) return;
+            claimed.push(j.id);
+          }
+        }),
+      );
+      expect(claimed).toHaveLength(100);
+      expect(new Set(claimed).size).toBe(100);
+    }));
+
+  it('returns camelCased job with string ids and parsed params', () =>
+    withTestDb(async (pool) => {
+      await enqueue(pool, [job()]);
+      const j = await claimNext(pool, 'w', 60, 3);
+      expect(j).toMatchObject({ runId: '1', campaignId: '1', kind: 'pass1', phase: 1, params: { a: 1 }, attempts: 1 });
+      expect(typeof j?.id).toBe('string');
+      expect(await claimNext(pool, 'w', 60, 3)).toBeNull();
+    }));
+
+  it('reclaims an expired lease with attempts === 2', () =>
+    withTestDb(async (pool) => {
+      await enqueue(pool, [job()]);
+      const a = await claimNext(pool, 'w1', 60, 3);
+      expect(await claimNext(pool, 'w2', 60, 3)).toBeNull();
+      await expire(pool, a!.id);
+      const b = await claimNext(pool, 'w2', 60, 3);
+      expect(b?.id).toBe(a!.id);
+      expect(b?.attempts).toBe(2);
+      expect((await row(pool, b!.id)).worker_id).toBe('w2');
+    }));
+
+  it('expired lease at maxAttempts -> failed, not returned', () =>
+    withTestDb(async (pool) => {
+      await enqueue(pool, [job()]);
+      const a = await claimNext(pool, 'w1', 60, 1);
+      await expire(pool, a!.id);
+      expect(await claimNext(pool, 'w2', 60, 1)).toBeNull();
+      const r = await row(pool, a!.id);
+      expect(r.status).toBe('failed');
+      expect(r.error).toBe('lease expired after max attempts');
+    }));
+
+  it('phase barrier: phase 2 waits for phase 1 queued/running; done or failed lifts it', () =>
+    withTestDb(async (pool) => {
+      await enqueue(pool, [job({ phase: 2, kind: 'pass2' }), job({ phase: 1 })]);
+      const p1 = await claimNext(pool, 'w1', 60, 3);
+      expect(p1?.phase).toBe(1);
+      expect(await claimNext(pool, 'w2', 60, 3)).toBeNull(); // p1 running
+      await complete(pool, p1!.id, 'w1');
+      const p2 = await claimNext(pool, 'w2', 60, 3);
+      expect(p2?.phase).toBe(2);
+
+      await enqueue(pool, [job({ runId: '2', phase: 2, kind: 'pass2' }), job({ runId: '2', phase: 1 })]);
+      expect(await claimNext(pool, 'w1', 60, 1)).toMatchObject({ runId: '2', phase: 1 });
+      expect(await claimNext(pool, 'w2', 60, 1)).toBeNull(); // run 2 phase 1 running
+      const r = (await pool.query(`SELECT id FROM jobs WHERE run_id = 2 AND phase = 1`)).rows[0];
+      await fail(pool, r.id, 'w1', 'boom', 1); // -> failed (terminal)
+      expect(await claimNext(pool, 'w2', 60, 1)).toMatchObject({ runId: '2', phase: 2 });
+    }));
+
+  it('barrier is per run: other runs are not blocked', () =>
+    withTestDb(async (pool) => {
+      await enqueue(pool, [job({ runId: '1', phase: 1 }), job({ runId: '2', phase: 2, kind: 'pass2' })]);
+      expect(await claimNext(pool, 'w', 60, 3)).toMatchObject({ runId: '1', phase: 1 });
+      expect(await claimNext(pool, 'w', 60, 3)).toMatchObject({ runId: '2', phase: 2 });
+    }));
+
+  it('import job (run_id null) is claimable regardless of other runs barriers', () =>
+    withTestDb(async (pool) => {
+      await enqueue(pool, [job({ phase: 1 }), job({ phase: 2, kind: 'pass2' })]);
+      await claimNext(pool, 'w1', 60, 3); // phase 1 running
+      await enqueue(pool, [job({ runId: null, kind: 'import', phase: 5 })]);
+      expect(await claimNext(pool, 'w2', 60, 3)).toMatchObject({ runId: null, kind: 'import' });
+    }));
+
+  it('heartbeat: owner extends, non-owner gets false', () =>
+    withTestDb(async (pool) => {
+      await enqueue(pool, [job()]);
+      const j = await claimNext(pool, 'w1', 60, 3);
+      expect(await heartbeat(pool, j!.id, 'w2', 60)).toBe(false);
+      expect(await heartbeat(pool, j!.id, 'w1', 60)).toBe(true);
+      await expire(pool, j!.id);
+      expect(await heartbeat(pool, j!.id, 'w1', 60)).toBe(false);
+    }));
+
+  it('complete by non-owner is a no-op; owner completes', () =>
+    withTestDb(async (pool) => {
+      await enqueue(pool, [job()]);
+      const j = await claimNext(pool, 'w1', 60, 3);
+      await complete(pool, j!.id, 'w2');
+      expect((await row(pool, j!.id)).status).toBe('running');
+      await complete(pool, j!.id, 'w1');
+      expect((await row(pool, j!.id)).status).toBe('done');
+    }));
+
+  it('fail requeues until maxAttempts then fails', () =>
+    withTestDb(async (pool) => {
+      await enqueue(pool, [job()]);
+      const a = await claimNext(pool, 'w1', 60, 2);
+      await fail(pool, a!.id, 'w2', 'nope', 2); // non-owner: no-op
+      expect((await row(pool, a!.id)).status).toBe('running');
+      await fail(pool, a!.id, 'w1', 'e1', 2);
+      let r = await row(pool, a!.id);
+      expect(r).toMatchObject({ status: 'queued', error: 'e1', lease_until: null, worker_id: null });
+      const b = await claimNext(pool, 'w1', 60, 2);
+      expect(b?.attempts).toBe(2);
+      await fail(pool, b!.id, 'w1', 'e2', 2);
+      r = await row(pool, a!.id);
+      expect(r).toMatchObject({ status: 'failed', error: 'e2' });
+    }));
+});

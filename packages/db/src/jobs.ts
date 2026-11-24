@@ -1,0 +1,121 @@
+import type { Pool, PoolClient } from 'pg';
+
+export type JobKind = 'import' | 'pass1' | 'pass2' | 'pass3' | 'finalize';
+
+export interface Job {
+  id: string;
+  runId: string | null;
+  campaignId: string;
+  kind: JobKind;
+  phase: number;
+  params: unknown;
+  attempts: number;
+}
+
+export interface NewJob {
+  runId: string | null;
+  campaignId: string;
+  kind: JobKind;
+  phase: number;
+  params: unknown;
+}
+
+/** Inserts all jobs (status queued) in a single statement. */
+export async function enqueue(db: Pool | PoolClient, jobs: NewJob[]): Promise<void> {
+  if (jobs.length === 0) return;
+  await db.query(
+    `INSERT INTO jobs (run_id, campaign_id, kind, phase, params)
+     SELECT * FROM unnest($1::bigint[], $2::bigint[], $3::text[], $4::int[], $5::jsonb[])`,
+    [
+      jobs.map((j) => j.runId),
+      jobs.map((j) => j.campaignId),
+      jobs.map((j) => j.kind),
+      jobs.map((j) => j.phase),
+      jobs.map((j) => JSON.stringify(j.params)),
+    ],
+  );
+}
+
+/**
+ * Atomically claims the next job (lowest phase, then id). Expired leases at maxAttempts are
+ * failed first. A job of a run is claimable only if no job of the same run with a lower phase
+ * is queued or running.
+ */
+export async function claimNext(
+  pool: Pool,
+  workerId: string,
+  leaseSeconds: number,
+  maxAttempts: number,
+): Promise<Job | null> {
+  await pool.query(
+    `UPDATE jobs SET status = 'failed', error = 'lease expired after max attempts'
+     WHERE status = 'running' AND lease_until < now() AND attempts >= $1`,
+    [maxAttempts],
+  );
+  const { rows } = await pool.query(
+    `UPDATE jobs SET status = 'running', worker_id = $1, attempts = attempts + 1,
+       lease_until = now() + make_interval(secs => $2), heartbeat_at = now()
+     WHERE id = (
+       SELECT j.id FROM jobs j
+       WHERE (j.status = 'queued' OR (j.status = 'running' AND j.lease_until < now()))
+         AND (j.run_id IS NULL OR NOT EXISTS (
+           SELECT 1 FROM jobs b
+           WHERE b.run_id = j.run_id AND b.phase < j.phase AND b.status IN ('queued', 'running')))
+       ORDER BY j.phase, j.id
+       LIMIT 1
+       FOR UPDATE OF j SKIP LOCKED)
+     RETURNING id, run_id, campaign_id, kind, phase, params, attempts`,
+    [workerId, leaseSeconds],
+  );
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    id: r.id,
+    runId: r.run_id,
+    campaignId: r.campaign_id,
+    kind: r.kind,
+    phase: r.phase,
+    params: r.params,
+    attempts: r.attempts,
+  };
+}
+
+/** Extends the lease; false when the worker no longer holds it. */
+export async function heartbeat(
+  pool: Pool,
+  jobId: string,
+  workerId: string,
+  leaseSeconds: number,
+): Promise<boolean> {
+  const r = await pool.query(
+    `UPDATE jobs SET lease_until = now() + make_interval(secs => $3), heartbeat_at = now()
+     WHERE id = $1 AND worker_id = $2 AND status = 'running' AND lease_until >= now()`,
+    [jobId, workerId, leaseSeconds],
+  );
+  return r.rowCount === 1;
+}
+
+export async function complete(pool: Pool, jobId: string, workerId: string): Promise<void> {
+  await pool.query(
+    `UPDATE jobs SET status = 'done', lease_until = NULL
+     WHERE id = $1 AND worker_id = $2 AND status = 'running'`,
+    [jobId, workerId],
+  );
+}
+
+/** Back to queued (lease cleared) until maxAttempts is reached, then failed. */
+export async function fail(
+  pool: Pool,
+  jobId: string,
+  workerId: string,
+  error: string,
+  maxAttempts: number,
+): Promise<void> {
+  await pool.query(
+    `UPDATE jobs SET error = $3, lease_until = NULL,
+       status = CASE WHEN attempts >= $4 THEN 'failed' ELSE 'queued' END,
+       worker_id = CASE WHEN attempts >= $4 THEN worker_id ELSE NULL END
+     WHERE id = $1 AND worker_id = $2 AND status = 'running'`,
+    [jobId, workerId, error, maxAttempts],
+  );
+}
