@@ -28,6 +28,14 @@ describe('similarity', () => {
     expect(similarity('abc shop', 'abc shop')).toBe(1);
     expect(similarity('abc', 'xyz')).toBe(0);
   });
+  it('whitespace-only strings behave like empty', () => {
+    expect(similarity(' ', ' ')).toBe(0);
+    expect(similarity('abc', '  ')).toBe(0);
+  });
+  it('short strings (< 3 chars) are a single gram', () => {
+    expect(similarity('ab', 'ab')).toBe(1);
+    expect(similarity('ab', 'abc')).toBe(0);
+  });
   it('is symmetric and in [0,1]', () => {
     fc.assert(
       fc.property(fc.string(), fc.string(), (a, b) => {
@@ -60,6 +68,15 @@ describe('scoreCandidate', () => {
     const r = scoreCandidate(tx(), tx({ bookedOn: '2025-03-13' }), cfg);
     expect(r.components.date).toBeCloseTo(1 - 3 / 7, 12);
     expect(scoreCandidate(tx(), tx({ bookedOn: '2025-04-13' }), cfg).components.date).toBe(0);
+  });
+  it('dateWindowDays 0: same day -> 1, other day -> 0, score finite', () => {
+    const c0 = { ...cfg, dateWindowDays: 0 };
+    const same = scoreCandidate(tx(), tx(), c0);
+    expect(same.components.date).toBe(1);
+    expect(Number.isFinite(same.score)).toBe(true);
+    const diff = scoreCandidate(tx(), tx({ bookedOn: '2025-03-11' }), c0);
+    expect(diff.components.date).toBe(0);
+    expect(Number.isFinite(diff.score)).toBe(true);
   });
   it('is symmetric on numeric components', () => {
     const a = tx({ amountMinor: 1000n, bookedOn: '2025-03-10' });

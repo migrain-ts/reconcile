@@ -24,7 +24,7 @@ function trigrams(s: string): Set<string> {
 
 /** Mean of Dice on character trigrams and Dice on word tokens. In [0,1]; an empty string never matches (0). */
 export function similarity(a: string, b: string): number {
-  if (a === '' || b === '') return 0;
+  if (a.trim() === '' || b.trim() === '') return 0;
   const tokens = (s: string) => new Set(s.split(/\s+/).filter(Boolean));
   return (dice(trigrams(a), trigrams(b)) + dice(tokens(a), tokens(b))) / 2;
 }
@@ -45,7 +45,12 @@ export function scoreCandidate(
   const absDelta = Number(delta < 0n ? -delta : delta);
   const components: Components = {
     amount: Math.max(0, 1 - absDelta / cfg.amountScaleMinor),
-    date: Math.max(0, 1 - dayDiff(l.bookedOn, b.bookedOn) / cfg.dateWindowDays),
+    date:
+      cfg.dateWindowDays === 0
+        ? dayDiff(l.bookedOn, b.bookedOn) === 0
+          ? 1
+          : 0
+        : Math.max(0, 1 - dayDiff(l.bookedOn, b.bookedOn) / cfg.dateWindowDays),
     // empty never equals empty: reference is exact-match on non-empty values only
     reference: l.referenceNorm !== '' && l.referenceNorm === b.referenceNorm ? 1 : 0,
     counterparty: similarity(l.counterpartyNorm, b.counterpartyNorm),
