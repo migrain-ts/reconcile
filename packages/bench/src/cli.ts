@@ -1,12 +1,19 @@
 import { parseArgs } from 'node:util';
 import { defaultMix, generateDataset } from './generate.js';
 
-/** Total rows (both files) for a size label: 100k, 1m, 10m (rows in total) or 10m-per-side (10M per file). */
+const SIZES: Record<string, number> = {
+  '100k': 100_000,
+  '1m': 1_000_000,
+  '10m': 10_000_000,
+  // approximate: the default mix yields ledger ~10.8M and bank ~10.2M rows, so both sides have >= 10M
+  '10m-per-side': 21_000_000,
+};
+
+/** Total rows (both files) for a known size label. */
 export function parseSize(s: string): number {
-  const m = /^(\d+(?:\.\d+)?)([km])(-per-side)?$/i.exec(s.trim());
-  if (!m) throw new Error(`invalid size "${s}" (expected e.g. 100k, 1m, 10m, 10m-per-side)`);
-  const unit = m[2]!.toLowerCase() === 'k' ? 1e3 : 1e6;
-  return Math.round(Number(m[1]) * unit * (m[3] ? 2 : 1));
+  const v = SIZES[s.trim().toLowerCase()];
+  if (v === undefined) throw new Error(`invalid size "${s}" (expected one of ${Object.keys(SIZES).join(', ')})`);
+  return v;
 }
 
 async function main(): Promise<void> {
@@ -19,6 +26,9 @@ async function main(): Promise<void> {
   });
   const size = values.size!;
   const total = parseSize(size);
+  if (!/^\d+$/.test(values.seed!) || Number(values.seed) > 0xffffffff) {
+    throw new Error(`invalid seed "${values.seed}" (expected an integer between 0 and 4294967295)`);
+  }
   const out = values.out ?? `./.bench-data/${size}`;
   const t0 = performance.now();
   const r = await generateDataset({ seed: Number(values.seed), total, mix: defaultMix }, out);

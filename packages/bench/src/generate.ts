@@ -24,13 +24,16 @@
  *
  * Determinism: only seeded mulberry32 generators are used (no clock, no Math.random); same seed => same bytes.
  *
- * Memory: rows are streamed to disk with backpressure. To scramble file order (matching rows must not be
- * adjacent) without a global shuffle, ledger and bank lines go through a bounded reorder buffer
- * (REORDER_WINDOW lines): each new line replaces a randomly chosen buffered line, which is the one written;
- * the remainder is Fisher-Yates shuffled at the end. A line is therefore displaced by up to ~a few windows.
+ * References: `R<9 digits>` from a seeded 30-bit Feistel bijection of the unit counter (cycle-walked below 1e9), so they
+ * are unique but uncorrelated with file order.
+ *
+ * Memory: rows are streamed to disk with backpressure. The ledger file is written in unit order (refs and dates are
+ * random, so there is no key correlation). The bank file is globally shuffled in flat memory: each bank line is routed
+ * to one of K temp part files (outDir/.tmp-parts, ~16 MB each) chosen by the seeded PRNG, then each part is read back,
+ * Fisher-Yates shuffled in memory and appended to bank.csv; parts are deleted in a finally block.
  */
 import { createWriteStream, type WriteStream } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { presets } from '@reconcile/ingest';
@@ -67,7 +70,9 @@ export interface GenResult {
   bankRows: number;
 }
 
-const REORDER_WINDOW = 10_000;
+const PART_BYTES = 16 * 1024 * 1024;
+const MAX_PARTS = 200;
+const EST_BANK_LINE_BYTES = 130;
 const FLUSH_CHARS = 1 << 17;
 const MEAN_ROWS: Record<Category, number> = {
   exact: 2, amountDiff: 2, dateShift: 2, fuzzyLabel: 2, oneToMany: 4, ambiguous: 3, duplicate: 3,
@@ -89,34 +94,14 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-/** Buffered file sink with backpressure and an optional bounded reorder window. */
+/** Buffered file sink with backpressure. */
 class Sink {
   private buf = '';
-  private win: string[] = [];
   private pending: Promise<unknown> | null = null;
-  constructor(
-    private readonly stream: WriteStream,
-    private readonly rnd: () => number,
-    private readonly windowSize: number,
-  ) {}
-  /** Writes a header line, bypassing the reorder window. */
-  raw(s: string): void {
-    this.out(s);
-  }
+  constructor(readonly stream: WriteStream) {}
   /** `line` must end with '\n'. */
   add(line: string): void {
-    if (this.windowSize === 0) return this.out(line);
-    if (this.win.length < this.windowSize) {
-      this.win.push(line);
-      return;
-    }
-    const i = (this.rnd() * this.windowSize) | 0;
-    const old = this.win[i]!;
-    this.win[i] = line;
-    this.out(old);
-  }
-  private out(s: string): void {
-    this.buf += s;
+    this.buf += line;
     if (this.buf.length >= FLUSH_CHARS) this.flush();
   }
   private flush(): void {
@@ -137,20 +122,35 @@ class Sink {
     if (this.pending) await this.pending;
   }
   async close(): Promise<void> {
-    const w = this.win;
-    for (let i = w.length - 1; i > 0; i--) {
-      const j = (this.rnd() * (i + 1)) | 0;
-      const t = w[i]!;
-      w[i] = w[j]!;
-      w[j] = t;
-    }
-    for (const l of w) this.out(l);
-    this.win = [];
     this.flush();
     await this.ready();
     this.stream.end();
     await once(this.stream, 'close');
   }
+}
+
+/** Seeded 30-bit Feistel permutation, cycle-walked so the result is < 1e9 (unique `R<9 digits>` references). */
+function refPermutation(keys: number[]): (n: number) => number {
+  const h = (x: number): number => {
+    x = Math.imul(x ^ (x >>> 7), 0x85ebca6b);
+    x ^= x >>> 13;
+    x = Math.imul(x, 0xc2b2ae35);
+    return (x ^ (x >>> 16)) & 0x7fff;
+  };
+  const once30 = (n: number): number => {
+    let l = n >>> 15;
+    let r = n & 0x7fff;
+    for (const k of keys) {
+      const f = h(r ^ k);
+      [l, r] = [r, l ^ f];
+    }
+    return ((l << 15) | r) >>> 0;
+  };
+  return (n) => {
+    let v = once30(n);
+    while (v >= 1e9) v = once30(v);
+    return v;
+  };
 }
 
 // ---- dates -----------------------------------------------------------------------------------------------------
@@ -212,14 +212,43 @@ export async function generateDataset(cfg: GenConfig, outDir: string): Promise<G
   const truthPath = join(outDir, 'truth.csv');
 
   const rnd = mulberry32(cfg.seed);
-  const ledger = new Sink(createWriteStream(ledgerPath), mulberry32(cfg.seed ^ 0x1234abcd), REORDER_WINDOW);
-  const bank = new Sink(createWriteStream(bankPath), mulberry32(cfg.seed ^ 0x5678ef01), REORDER_WINDOW);
-  const truth = new Sink(createWriteStream(truthPath), rnd, 0);
+  const permute = refPermutation([0, 1, 2, 3, 4].map(() => (rnd() * 32768) | 0));
+  const tmpDir = join(outDir, '.tmp-parts');
+  const nParts = Math.min(MAX_PARTS, Math.max(1, Math.ceil((cfg.total * 0.5 * EST_BANK_LINE_BYTES) / PART_BYTES)));
+  const partRnd = mulberry32(cfg.seed ^ 0x5678ef01);
+  const shuffleRnd = mulberry32(cfg.seed ^ 0x1234abcd);
+
+  const streams: WriteStream[] = [];
+  let rejectFailed: (e: unknown) => void = () => {};
+  const failed = new Promise<never>((_, rej) => (rejectFailed = rej));
+  failed.catch(() => {});
+  const open = (path: string): Sink => {
+    const st = createWriteStream(path);
+    st.on('error', (e) => {
+      for (const o of streams) o.destroy();
+      rejectFailed(e);
+    });
+    streams.push(st);
+    return new Sink(st);
+  };
+
+  const run = async (): Promise<GenResult> => {
+  try {
+  await mkdir(tmpDir, { recursive: true });
+  const ledger = open(ledgerPath);
+  const truth = open(truthPath);
+  const parts = Array.from({ length: nParts }, (_, i) => open(join(tmpDir, `part-${i}.csv`)));
+  const bank = {
+    add: (line: string) => parts[(partRnd() * nParts) | 0]!.add(line),
+    get blocked() {
+      return parts.some((p) => p.blocked);
+    },
+    ready: () => Promise.all(parts.map((p) => p.ready())).then(() => undefined),
+  };
   const c = presets.csvFr.columns;
   const header = [c.externalId, c.amount, c.currency, c.bookedOn, c.reference, c.counterparty, c.label].join(';') + '\n';
-  ledger.raw(header);
-  bank.raw(header);
-  truth.raw(TRUTH_HEADER);
+  ledger.add(header);
+  truth.add(TRUTH_HEADER);
 
   const names = vocabulary(rnd, 3000, true);
   const words = vocabulary(rnd, 2500, false).map((w) => w.toLowerCase());
@@ -261,7 +290,7 @@ export async function generateDataset(cfg: GenConfig, outDir: string): Promise<G
     const m = exp === 0 ? major * 110 : major * 100 + ((rnd() * 100) | 0);
     return neg && rnd() < 0.05 ? -m : m;
   }
-  const newRef = () => 'R' + String(++refNo).padStart(9, '0');
+  const newRef = () => 'R' + String(permute(++refNo)).padStart(9, '0');
   const label = (cp: string) =>
     `${TYPES[(rnd() * TYPES.length) | 0]} ${cp} ${pick(words)} ${pick(words)} ${1000 + ((rnd() * 9000) | 0)}`;
 
@@ -430,8 +459,32 @@ export async function generateDataset(cfg: GenConfig, outDir: string): Promise<G
     if (ledger.blocked || bank.blocked || truth.blocked) await Promise.all([ledger.ready(), bank.ready(), truth.ready()]);
   }
 
-  await Promise.all([ledger.close(), bank.close(), truth.close()]);
+  await Promise.all([ledger.close(), truth.close(), ...parts.map((p) => p.close())]);
+
+  // global shuffle of the bank file, part by part (each part fits in memory)
+  const out = open(bankPath);
+  out.add(header);
+  for (let i = 0; i < nParts; i++) {
+    const lines = (await readFile(join(tmpDir, `part-${i}.csv`), 'utf8')).split('\n');
+    lines.pop();
+    for (let k = lines.length - 1; k > 0; k--) {
+      const j = (shuffleRnd() * (k + 1)) | 0;
+      const t = lines[k]!;
+      lines[k] = lines[j]!;
+      lines[j] = t;
+    }
+    out.add(lines.join('\n') + '\n');
+    await out.ready();
+  }
+  await out.close();
   return { ledgerPath, bankPath, truthPath, counts, ledgerRows: li, bankRows: bi };
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+  };
+  const done = run();
+  done.catch(() => {});
+  return Promise.race([done, failed]);
 }
 
 function validate(cfg: GenConfig): void {

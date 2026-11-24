@@ -83,7 +83,7 @@ Error entries are `{ rowNumber, error, raw? }`: `raw` is the original CSV record
 
 ## packages/bench
 
-Synthetic dataset generator with ground truth (`generateDataset(cfg, outDir)`, `src/generate.ts`; `src/truth.ts` holds the category list and truth line format). CLI: `pnpm --filter @reconcile/bench gen --size 100k --seed 1 --out <dir>` (sizes `100k`, `1m`, `10m` = total rows over both files, `10m-per-side` = 10M per file; default out `./.bench-data/<size>`, git-ignored).
+Synthetic dataset generator with ground truth (`generateDataset(cfg, outDir)`, `src/generate.ts`; `src/truth.ts` holds the category list and truth line format). CLI: `pnpm --filter @reconcile/bench gen --size 100k --seed 1 --out <dir>` (sizes `100k`, `1m`, `10m` = total rows over both files, `10m-per-side` = 21M rows in total so that both files have at least 10M rows with the default mix, approximately: ledger ~10.8M, bank ~10.2M; other labels are rejected; `--seed` must be an integer in 0..4294967295; default out `./.bench-data/<size>` is relative to the cwd, i.e. `packages/bench/.bench-data` under `pnpm --filter`, and git-ignored).
 
 Output: `ledger.csv`, `bank.csv` (the ingest `csvFr` profile, importable unmodified: header from `presets.csvFr.columns`, `;`, decimal comma, space thousands, `DD.MM.YYYY`; ids `L<9 digits>` / `B<9 digits>`, unique per side) and `truth.csv` with columns `ledger_ids,bank_ids,category` (ids pipe-joined, empty when none).
 
@@ -102,9 +102,16 @@ Output: `ledger.csv`, `bank.csv` (the ingest `csvFr` profile, importable unmodif
 
 Every ledger/bank id appears in exactly one truth row.
 
-Determinism: only seeded `mulberry32` generators (units, and one per reorder buffer); no clock or `Math.random`; same seed gives byte-identical files.
+Determinism: only seeded `mulberry32` generators (units, bank routing, bank shuffle); no clock or `Math.random`; same seed gives byte-identical files. `Math.exp/log/cos` are deterministic within a Node major version only, and seeds are truncated to u32.
 
-Streaming and ordering: lines are accumulated into 128K-char chunks written to `fs` write streams, and the generator awaits `drain` when a stream applies backpressure, so memory is flat (RSS delta ~8 MB at 500k rows). To avoid matching rows being adjacent without a global shuffle, ledger and bank lines pass through a bounded reorder buffer (10 000 lines each): once full, each new line replaces a randomly chosen buffered line, which is the one written; the remainder is Fisher-Yates shuffled at the end. Truth rows are written in unit order (no buffer). Measured throughput: ~600-700k rows/s (10M rows in ~14 s).
+References: `R<9 digits>` come from a seeded 30-bit Feistel bijection of the unit counter (cycle-walked below 1e9), so they are unique but uncorrelated with file order (no sequential refs that would make index/join benchmarks cache-friendly).
+
+Streaming and ordering: lines are accumulated into 128K-char chunks written to `fs` write streams, awaiting `drain` on backpressure. The ledger file is written in unit order (refs and dates are random per unit, so there is no key correlation). The bank file is globally shuffled in flat memory: each bank line is routed to one of K temp part files (`outDir/.tmp-parts`, K = ceil(estimated bank bytes / 16 MB), 1..200) by the seeded PRNG, then each part is read back, Fisher-Yates shuffled and appended to `bank.csv`; the temp dir is removed in a `finally`. An `error` on any write stream destroys the others and rejects `generateDataset`. Truth rows are written in unit order. Throughput is in the report (hundreds of thousands of rows/s).
+
+Notes for the evaluator (Task 18):
+- `duplicate`: the ledger original `l` and its copy `d` are interchangeable. Pairing `d` with the bank row is equally correct, so score `{l,d}` as one equivalence class (match to either, the other left unmatched). Pass 1 may also see two same-reference ledger candidates as ambiguous and match neither; do not assume pass 1 resolves it.
+- `ambiguous` is only evaluable as "the bank id must NOT be auto-accepted against either ledger id".
+- `fuzzyLabel` noise is a mild perturbation of the ledger label; real bank labels diverge more, so recall on `fuzzyLabel` may differ from production.
 
 ## apps/api
 

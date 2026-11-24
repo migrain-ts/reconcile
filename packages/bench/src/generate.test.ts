@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 import { createReadStream } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -246,6 +246,54 @@ describe('truth', () => {
     }
     const twins = [...rest.values()].filter((n) => n >= 2).length;
     expect(twins).toBeGreaterThan(0);
+  });
+});
+
+describe('locality', () => {
+  it('matched pairs are uncorrelated in file position and refs are not ordered', async () => {
+    const r = await generateDataset(cfg(3, 100_000), join(dir, 'loc'));
+    const lines = async (p: string) => (await readFile(p, 'utf8')).split('\n').slice(1).filter(Boolean);
+    const L = await lines(r.ledgerPath);
+    const B = await lines(r.bankPath);
+    const lpos = new Map(L.map((x, i) => [x.slice(0, x.indexOf(';')), i]));
+    const bpos = new Map(B.map((x, i) => [x.slice(0, x.indexOf(';')), i]));
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (const t of (await readFile(r.truthPath, 'utf8')).split('\n').slice(1)) {
+      const [l, b, cat] = t.split(',');
+      if (cat !== 'exact' || !l || !b) continue;
+      xs.push(lpos.get(l)!);
+      ys.push(bpos.get(b)!);
+    }
+    const mean = (v: number[]) => v.reduce((p, q) => p + q, 0) / v.length;
+    const mx = mean(xs);
+    const my = mean(ys);
+    let sxy = 0, sxx = 0, syy = 0;
+    xs.forEach((x, i) => {
+      sxy += (x - mx) * (ys[i]! - my);
+      sxx += (x - mx) ** 2;
+      syy += (ys[i]! - my) ** 2;
+    });
+    expect(Math.abs(sxy / Math.sqrt(sxx * syy))).toBeLessThan(0.05);
+    const refs = L.map((x) => x.split(';')[4]!).filter(Boolean).map((x) => Number(x.slice(1)));
+    let up = 0;
+    for (let i = 1; i < refs.length; i++) if (refs[i]! > refs[i - 1]!) up++;
+    expect(up / (refs.length - 1)).toBeGreaterThan(0.45);
+    expect(up / (refs.length - 1)).toBeLessThan(0.55);
+    for (const x of L.map((q) => q.split(';')[4]!).filter(Boolean)) expect(x).toMatch(/^R\d{9}$/);
+  }, 60_000);
+  it('bank file holds every truth bank id exactly once and leaves no temp files', async () => {
+    const r = await generateDataset(cfg(4, 30_000), join(dir, 'perm'));
+    const ids = (await readFile(r.bankPath, 'utf8')).split('\n').slice(1).filter(Boolean).map((x) => x.split(';')[0]!);
+    const tids: string[] = [];
+    for (const t of (await readFile(r.truthPath, 'utf8')).split('\n').slice(1)) {
+      const b = t.split(',')[1];
+      if (b) tids.push(...b.split('|'));
+    }
+    expect(ids.length).toBe(r.bankRows);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect([...ids].sort()).toEqual([...tids].sort());
+    expect((await readdir(join(dir, 'perm'))).sort()).toEqual(['bank.csv', 'ledger.csv', 'truth.csv']);
   });
 });
 
