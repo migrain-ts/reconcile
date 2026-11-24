@@ -1,6 +1,7 @@
 import { parseRuleSet } from '@reconcile/core';
 import type { Job } from '@reconcile/db';
 import type { JobContext } from '../runtime.js';
+import { PASS_SETTINGS, replaceJobMatches } from './sql.js';
 
 /**
  * Pass 1 of one bucket, one set-based statement. Params: $1 campaign, $2 bucket, $3 run, $4 job.
@@ -13,7 +14,7 @@ import type { JobContext } from '../runtime.js';
  * `OFFSET 0` keeps NOT EXISTS a correlated SubPlan (one probe of match_items_active_tx_uq per
  * candidate) whatever the match_items statistics: flattened into an anti join, stale stats while the
  * run fills match_items gave seq scans of the whole table, or a quadratic nested loop, per bucket
- * (see also `enable_seqscan = off` in runPass1).
+ * (see also PASS_SETTINGS in sql.ts).
  */
 export const PASS1_SQL = `
 WITH l AS (
@@ -42,13 +43,8 @@ SELECT match_id, ledger_id, $1, 'ledger', true FROM p
 UNION ALL
 SELECT match_id, bank_id, $1, 'bank', true FROM p`;
 
-/**
- * Transaction-local planner settings of PASS1_SQL. The plan must not depend on match_items
- * statistics: a run fills match_items while its own jobs plan against stale (often "empty") stats,
- * and a seq scan of match_items per candidate is quadratic (seen at 10M: two buckets never
- * finished). Index probes are always right here. JIT: per-row SubPlan costs trip its threshold.
- */
-export const PASS1_SETTINGS = ['SET LOCAL enable_seqscan = off', 'SET LOCAL jit = off'];
+/** Planner guard of PASS1_SQL (shared with the other SQL passes, see sql.ts). */
+export const PASS1_SETTINGS = PASS_SETTINGS;
 
 /**
  * Job `pass1`, params `{ bucket }`. One transaction: per-job advisory lock (a duplicate run of the
@@ -67,22 +63,7 @@ export async function runPass1({ pool, logger }: JobContext, job: Job): Promise<
     throw new Error(`invalid bucket ${bucket} (rule set has ${rules.buckets})`);
   }
   const t0 = performance.now();
-  const client = await pool.connect();
-  let matched: number;
-  try {
-    await client.query('BEGIN');
-    for (const setting of PASS1_SETTINGS) await client.query(setting);
-    await client.query('SELECT pg_advisory_xact_lock(727011, hashtext($1))', [job.id]);
-    await client.query(`DELETE FROM matches WHERE job_id = $1 AND status = 'auto'`, [job.id]);
-    const r = await client.query(PASS1_SQL, [job.campaignId, bucket, job.runId, job.id]);
-    await client.query('COMMIT');
-    matched = (r.rowCount ?? 0) / 2;
-  } catch (e) {
-    await client.query('ROLLBACK').catch(() => {});
-    throw e;
-  } finally {
-    client.release();
-  }
+  const matched = (await replaceJobMatches(pool, job.id, PASS1_SQL, [job.campaignId, bucket, job.runId, job.id])) / 2;
   logger.info({ jobId: job.id, bucket, matched, ms: Math.round(performance.now() - t0) }, 'pass1 done');
   return { matched };
 }
