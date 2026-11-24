@@ -37,6 +37,9 @@ importers:
         specifier: ^8.23.1
         version: 8.23.1
     devDependencies:
+      '@reconcile/bench':
+        specifier: workspace:*
+        version: link:../../packages/bench
       '@testcontainers/postgresql':
         specifier: ^12.2.2
         version: 12.2.2(bare-buffer@3.7.3)

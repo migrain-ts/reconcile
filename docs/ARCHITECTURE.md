@@ -40,7 +40,7 @@ All functions are pure and deterministic. Money is `bigint` minor units; no floa
 - `runMigrations(pool)`: applies `migrations/NNN_*.sql` in name order, one transaction per file, recorded in `schema_migrations`; idempotent, serialized by an advisory lock. `createPool(url?)` defaults to `DATABASE_URL`.
 - Tables: `source_profiles`, `rule_sets` (versioned definition jsonb), `campaigns`, `campaign_runs` (`rule_snapshot` jsonb), `imports` (`UNIQUE(campaign_id, side, sha256)`, `file_path`, `rows_committed`), `import_errors`, `transactions` (NormalizedTx columns + `campaign_id`, `import_id`, nullable `raw` jsonb that is NOT populated, for storage budget), `matches`, `match_items`, `anomalies` (types: orphan_ledger, orphan_bank, duplicate, amount_diff, currency_diff, date_gap, ambiguous; status open|accepted|dismissed), `jobs` (claim index on `(status, phase, id)`), `run_stats`.
 - Integrity lock: `match_items` has a UNIQUE partial index on `(transaction_id) WHERE active`; a second active match on a transaction fails with `23505`.
-- Indexes on `transactions`: only the PK and `(campaign_id, side, bucket)`. Matching indexes are added later from `EXPLAIN` evidence.
+- Indexes on `transactions`: the PK and, since `002_pass_indexes.sql`, `transactions_pass1_idx (campaign_id, side, bucket, currency, amount_minor, reference_norm, booked_on, id)`, which replaced `(campaign_id, side, bucket)` (same prefix). Evidence in "pass 1 query plan" below.
 - FK decision: FKs on cold/low-volume links (campaigns, runs, imports, import_errors, matches, match_items.match_id). No FK on `transactions.campaign_id`/`import_id` nor `match_items.transaction_id` (hot, COPY/bulk insert speed at 10M rows); integrity there is enforced by the application and the partial unique index.
 - Relations deliberately WITHOUT a foreign key: `transactions.campaign_id`, `transactions.import_id`, `match_items.transaction_id`, `matches.job_id`, `anomalies.run_id`, `anomalies.job_id`, `jobs.run_id`, `jobs.campaign_id`, `run_stats.run_id`. Where FKs exist the action is the default NO ACTION (deleting a campaign with dependents is blocked by design), except `match_items.match_id` (ON DELETE CASCADE).
 - Packages are consumed as TS source (package `exports` point to `src/*.ts`, no build step): runtime consumers need a TS runner (tsx).
@@ -149,6 +149,59 @@ Runtime (`src/runtime.ts`): `runWorker({ pool, handlers, concurrency, leaseSecon
 - Handlers receive `JobContext { pool, logger, workerId }` (`Logger` = `info/warn/error(obj, msg?)`, console default; pino plugs in later). The registry is the `handlers` object in `src/handlers/index.ts` (also exported from the package index); tasks register job kinds there.
 - Shutdown caveats: handlers receive no abort signal yet, so a handler that ignores shutdown delays it indefinitely; a second SIGINT/SIGTERM exits immediately (code 130/143). If `complete` itself errors after a successful handler, it is logged and the job is left to lease expiry (at-least-once), never failed. Pool size is `concurrency * 2 + 2` (query + heartbeat connection per slot). Config is validated by `parseWorkerConfig` (`config.ts`): integers >= 1, DATABASE_URL required, otherwise exit 1.
 - Config env vars (`main.ts`): `DATABASE_URL`, `WORKER_CONCURRENCY` (2), `WORKER_LEASE_SECONDS` (60), `WORKER_MAX_ATTEMPTS` (3), `WORKER_POLL_MS` (500). Start: `pnpm --filter @reconcile/worker start` (`tsx src/main.ts`, since workspace packages are consumed as TypeScript source).
+
+### worker / pass 1 — exact (`src/passes/pass1.ts`)
+
+`runPass1(ctx, job): Promise<{ matched }>`, registered as job kind `pass1`, params `{ bucket }`.
+- Loads the run's `rule_snapshot` (`campaign_runs` by `job.runId` + campaign, parsed with `parseRuleSet`); unknown run or a bucket outside `0..rules.buckets-1` throws.
+- One transaction: `pg_advisory_xact_lock(727011, hashtext(jobId))` (two copies of the same job, e.g. after a lost lease, serialize instead of colliding on the unique index), `DELETE FROM matches WHERE job_id = $job AND status = 'auto'` (items cascade; a match validated meanwhile is kept and its rows stay excluded), then one statement `PASS1_SQL`. Re-running a job gives the same pairs.
+- `PASS1_SQL` (set-based, no per-row round trip): two CTEs read the ledger and bank slices `(campaign_id, side, bucket)` with `reference_norm <> ''` and `NOT EXISTS` an active `match_items` row (keeps validated matches on relaunch), each numbering rows `row_number() OVER (PARTITION BY currency, amount_minor, reference_norm, booked_on ORDER BY id)`; they join on key + rn (ordinal, deterministic pairing; the excess of a side stays for later passes). A materialized CTE assigns `nextval('matches_id_seq')` in ledger-id order, then a data-modifying CTE inserts `matches` (pass 1, score 1, `auto`, `one_to_one`, run/job ids) and the main INSERT writes the two `match_items` (`active`).
+- Planner robustness: the `NOT EXISTS` carries `OFFSET 0` (stays a correlated SubPlan, one probe of `match_items_active_tx_uq` per candidate) and the transaction runs `PASS1_SETTINGS` (`SET LOCAL enable_seqscan = off`, `jit = off`). Reason: jobs of one run plan against `match_items` statistics that are stale while the run fills the table (empty after a TRUNCATE / at the first run); the planner then picked a seq scan of `match_items` per candidate or a nested loop over a materialized copy, which is quadratic. Observed at 10M rows with 4 workers: two buckets ran for over an hour (CPU-bound) until killed; with the settings every candidate is an index probe whatever the stats.
+- Bucket = hash of (currency, amount), both in the key: both rows of an exact pair are always in the same bucket, so bucket jobs never compete for a transaction and run concurrently without locks or deadlocks (each only deletes its own `job_id`).
+- Empty references never match in pass 1. On the bench generator truth (20k rows, seed 7) pass 1 matches every `exact` pair (the bank line of a `duplicate` unit pairs with the lower-id ledger copy) and nothing else (precision 100%).
+
+#### pass 1 query plan (`EXPLAIN (ANALYZE, BUFFERS)`)
+
+Setup: Apple M1 Max, 32 GB, Postgres 17.11 in Docker (`postgres:17` defaults: shared_buffers 128MB, work_mem 4MB), synthetic data from `src/passes/synthetic.ts` (SQL `generate_series`, both sides, 64 buckets, ~58% of rows in exact pairs, unique references, bank ids shuffled). Numbers are a single sequential worker unless stated.
+
+Before (only `(campaign_id, side, bucket)`), 10M rows, one bucket (~156k rows), after VACUUM:
+```
+Merge Join (key) + Join Filter rn = rn
+  WindowAgg <- Sort (currency, amount_minor, reference_norm, booked_on, id)  [spills: temp read=487]
+    Nested Loop Anti Join
+      Index Scan using transactions_campaign_side_bucket_idx   Buffers: read=52279  (heap pages)
+      Index Only Scan using match_items_active_tx_uq
+  (same for the other side: read=51431)
+```
+After (`transactions_pass1_idx`), same query:
+```
+Merge Join (key) + Join Filter rn = rn          -- no Sort: index order = partition key, id
+  WindowAgg
+    Nested Loop Anti Join
+      Index Only Scan using transactions_pass1_idx  Heap Fetches: 0  Buffers: hit=53531 read=1069
+      Index Only Scan using match_items_active_tx_uq (one probe per candidate)
+```
+The candidate read drops from ~52k heap pages per side and bucket (a bucket's rows are scattered over ~65% of the heap pages, so 64 buckets read the heap ~40 times) to a contiguous index range (~1k pages read), and both window sorts disappear. With an almost empty `match_items` (rolled back), the planner may use a hash anti join with a seq scan of `match_items`; with real data (the run's items present) it probes the partial unique index, as above.
+
+| dataset | index | VACUUM | 64 buckets | median / max per bucket | tx/s |
+|---|---|---|---|---|---|
+| 1M | old | no | 10.2 s | 149 / 395 ms | 98k |
+| 1M | old | yes | 10.1 s | 148 / 360 ms | 99k |
+| 1M | new | no | 11.1 s | 161 / 492 ms | 90k |
+| 1M | new | yes | 9.3 s | 139 / 346 ms | 108k |
+| 10M | old | no | 164.9 s | 2447 / 5283 ms | 61k |
+| 10M | old | yes | 137.7 s | 2057 / 5044 ms | 73k |
+| 10M | new | no | 136.7 s | 2141 / 4831 ms | 73k |
+| 10M | new | yes | 123.7 s | 1800 / 5075 ms | 81k |
+| 10M | new (built after load), 4 workers | no | 39.4 s | 2088 / 5942 ms | 254k |
+| 10M | new (built after load), 4 workers | yes | 26.7 s | 1488 / 4693 ms | 375k |
+| 1M | new (built after load), 8 workers | yes | 2.2 s | 250 / 752 ms | 453k |
+
+tx/s = transactions of the table / wall time of the 64 buckets. The 4-worker rows include `PASS1_SETTINGS`; the sequential rows were measured just before it was added (same plans there). All runs matched exactly the expected pairs (289,481 at 1M; 2,894,759 at 10M).
+
+Where the time goes now (10M, one bucket, 2.19 s): candidate read + pairing ~0.94 s (of which ~0.5 s are the `match_items` anti-join probes), FK triggers ~0.55 s (`matches.campaign_id`, `matches.run_id`, `match_items.match_id`: ~2.5 µs per row each), inserts + `match_items` index maintenance the rest. Writes dominate, which is why the end-to-end gain is 10-17% at 10M although the read I/O drops ~50x; the read side matters most once the heap no longer fits in RAM.
+
+Index cost (notes for Task 19): size 936 MB at 10M when maintained during load (722 MB when built after load) vs 63 MB for the old one; heap 1175 MB. Insert cost: the 10M SQL seed took 42 s with the old index, 134 s with the new one maintained, 27 s + 22 s `CREATE INDEX` when built after the load. Import benchmark (`packages/ingest` 500k-line perf test): 78k rows/s without 002, 63-66k rows/s with it (~-17%). So for the benchmark, load first, then `CREATE INDEX` (22 s at 10M) and `VACUUM ANALYZE transactions` before phase 1: VACUUM sets the visibility map that makes the scan index-only (without it the same plan does heap fetches; see the "no VACUUM" rows), and ANALYZE gives the planner the bucket sizes. Nothing in the app runs that VACUUM yet; autovacuum (insert threshold) eventually does.
 
 ## apps/web
 
