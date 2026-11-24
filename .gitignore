@@ -6,3 +6,4 @@ dist/
 .env
 pnpm-debug.log*
 .DS_Store
+.bench-data/

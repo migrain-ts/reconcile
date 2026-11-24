@@ -83,6 +83,29 @@ Error entries are `{ rowNumber, error, raw? }`: `raw` is the original CSV record
 
 ## packages/bench
 
+Synthetic dataset generator with ground truth (`generateDataset(cfg, outDir)`, `src/generate.ts`; `src/truth.ts` holds the category list and truth line format). CLI: `pnpm --filter @reconcile/bench gen --size 100k --seed 1 --out <dir>` (sizes `100k`, `1m`, `10m` = total rows over both files, `10m-per-side` = 10M per file; default out `./.bench-data/<size>`, git-ignored).
+
+Output: `ledger.csv`, `bank.csv` (the ingest `csvFr` profile, importable unmodified: header from `presets.csvFr.columns`, `;`, decimal comma, space thousands, `DD.MM.YYYY`; ids `L<9 digits>` / `B<9 digits>`, unique per side) and `truth.csv` with columns `ledger_ids,bank_ids,category` (ids pipe-joined, empty when none).
+
+`GenConfig { seed, total, mix, currencies? }`: `total` = rows over both files, `mix` fractions are row fractions (must sum to 1 +/- 1e-9, else the call throws). A unit of work (1..5 rows) is drawn per category with probability fraction / mean rows per unit; `counts[category]` is the rows actually produced by units of that category (a `duplicate` unit's 3 rows count as `duplicate`). When fewer rows remain than a unit may produce, 1-row orphan units complete the total exactly. `defaultMix`: exact .55, amountDiff .06, dateShift .06, fuzzyLabel .14, oneToMany .04, ambiguous .01, duplicate .03, orphanLedger .055, orphanBank .055 (45% non-exact). Currencies: EUR ~80%, USD, GBP, CHF, JPY (exponent 0, integer amounts); amounts log-normal 1..500 000 major units, ~5% negative; dates uniform over 2024-01..2025-12 (shifted ones may spill a few days outside).
+
+| category | rows | construction | expected outcome |
+|---|---|---|---|
+| `exact` | 1L+1B | same non-empty unique reference, amount, currency, date, counterparty, label | pass 1 |
+| `amountDiff` | 1L+1B | same reference/currency/date; bank amount = ledger +/- 1..100 minor units (never 0) | pass 2 (tolerance 100) |
+| `dateShift` | 1L+1B | same reference/amount/currency; bank date shifted 1..3 days | pass 2 (window 3) |
+| `fuzzyLabel` | 1L+1B | bank reference empty, ledger reference set; same amount/currency; date +/- 0..2 d; bank label noisy (typos, truncation, case, accent, `CARTE dd/mm ` prefix, word swap), counterparty sometimes lowercased/truncated | pass 3 (vocabulary of 3000 names, 2500 words keeps candidates rarely ambiguous) |
+| `oneToMany` | 2..4L+1B | bank amount = sum of the ledger lines; same counterparty and date; no references | pass 3 grouping |
+| `ambiguous` | 2L+1B | two ledger lines identical except id (no reference), one bank line matching both equally; truth: both ledger ids, the bank id | must NOT be auto-accepted |
+| `duplicate` | 2L+1B | an `exact` pair plus a byte-identical copy of the ledger line (new id); truth: the pair as `exact`, and `<dup id>,,duplicate` | pair pass 1, copy stays unmatched |
+| `orphanLedger` / `orphanBank` | 1 | unique reference, no counterpart | unmatched |
+
+Every ledger/bank id appears in exactly one truth row.
+
+Determinism: only seeded `mulberry32` generators (units, and one per reorder buffer); no clock or `Math.random`; same seed gives byte-identical files.
+
+Streaming and ordering: lines are accumulated into 128K-char chunks written to `fs` write streams, and the generator awaits `drain` when a stream applies backpressure, so memory is flat (RSS delta ~8 MB at 500k rows). To avoid matching rows being adjacent without a global shuffle, ledger and bank lines pass through a bounded reorder buffer (10 000 lines each): once full, each new line replaces a randomly chosen buffered line, which is the one written; the remainder is Fisher-Yates shuffled at the end. Truth rows are written in unit order (no buffer). Measured throughput: ~600-700k rows/s (10M rows in ~14 s).
+
 ## apps/api
 
 ## apps/worker
