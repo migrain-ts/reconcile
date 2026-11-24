@@ -3,6 +3,7 @@ import type { Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
 import {
   InvalidTransitionError,
+  CampaignNotFoundError,
   RunAlreadyActiveError,
   createCampaign,
   markImportsDone,
@@ -186,6 +187,48 @@ describe('campaigns', () => {
         expect(run.status).toBe(want);
         expect(run.finished_at).not.toBeNull();
       }
+    }));
+
+  it('refreshRunStatus returns running and mutates nothing while jobs are queued or running', () =>
+    withTestDb(async (pool) => {
+      const id = await readyCampaign(pool);
+      const { runId } = await startRun(pool, id);
+      expect(await refreshRunStatus(pool, runId)).toBe('running');
+      await setJobs(pool, runId, 'done', 3);
+      await pool.query(`UPDATE jobs SET status = 'running' WHERE id = (SELECT max(id) FROM jobs WHERE run_id = $1)`, [runId]);
+      expect(await refreshRunStatus(pool, runId)).toBe('running');
+      expect(await status(pool, id)).toBe('running');
+      const run = (await pool.query('SELECT status, finished_at FROM campaign_runs WHERE id = $1', [runId])).rows[0];
+      expect(run).toEqual({ status: 'running', finished_at: null });
+    }));
+
+  it('refreshing an old run does not touch the campaign of a newer run', () =>
+    withTestDb(async (pool) => {
+      const id = await readyCampaign(pool);
+      const { runId: r1 } = await startRun(pool, id);
+      await setJobs(pool, r1, 'done');
+      await pool.query(`UPDATE campaign_runs SET status = 'failed' WHERE id = $1`, [r1]);
+      await pool.query(`UPDATE campaigns SET status = 'ready' WHERE id = $1`, [id]);
+      const { runId: r2 } = await startRun(pool, id);
+      expect(await refreshRunStatus(pool, r1)).toBe('failed');
+      expect(await status(pool, id)).toBe('running');
+      expect(r2).not.toBe(r1);
+    }));
+
+  it('concurrent refreshRunStatus: one transition, same result', () =>
+    withTestDb(async (pool) => {
+      const id = await readyCampaign(pool);
+      const { runId } = await startRun(pool, id);
+      await setJobs(pool, runId, 'done');
+      await setJobs(pool, runId, 'failed', 1);
+      const res = await Promise.all(Array.from({ length: 3 }, () => refreshRunStatus(pool, runId)));
+      expect(res).toEqual(['partial', 'partial', 'partial']);
+      expect(await status(pool, id)).toBe('partial');
+    }));
+
+  it('markImportsDone on an unknown campaign throws CampaignNotFoundError', () =>
+    withTestDb(async (pool) => {
+      await expect(markImportsDone(pool, '999')).rejects.toThrow(CampaignNotFoundError);
     }));
 
   it('a finished campaign can be relaunched after relaunch', () =>

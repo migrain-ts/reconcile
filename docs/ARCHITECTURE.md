@@ -82,7 +82,9 @@ completed|partial|failed --relaunch--> ready   running --run_failed-->    failed
 | 6 | `finalize` | `{}` |
 
 - Month parity = `(year*12 + month) % 2`: adjacent calendar months always differ (also Dec to Jan), so months of one phase are at least one full month apart and the +-14-day read margins (max `dateWindowDays`) of two jobs in the same phase never overlap.
-- `refreshRunStatus` (after `finalize`): `failed` if every job failed, `partial` if any failed, else `completed`; sets `campaign_runs.status`/`finished_at` and moves the campaign out of `running`. Idempotent (campaign only transitioned while `running`).
+- `refreshRunStatus`: returns `'running'` and mutates nothing while any job of the run is queued/running. Once all jobs are terminal: `failed` if every job failed, `partial` if any failed, else `completed`. One transaction, lock order campaign row then run row (same as `startRun`), job counts read under the locks. Campaign transitions only if the run is the campaign's latest (max id) and the campaign is still `running`; a run already final just returns its stored status (idempotent, safe under concurrent calls, a late refresh of an old run never touches a newer run's campaign).
+- Rule sets are per-campaign `rule_sets` rows edited in place (no versioning); runs are protected by their `rule_snapshot`.
+- `markImportsDone` / `startRun` throw `CampaignNotFoundError` for an unknown campaign.
 
 ## packages/ingest
 

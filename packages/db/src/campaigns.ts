@@ -24,6 +24,13 @@ export class InvalidTransitionError extends Error {
   }
 }
 
+export class CampaignNotFoundError extends Error {
+  constructor(campaignId: string) {
+    super(`campaign ${campaignId} not found`);
+    this.name = 'CampaignNotFoundError';
+  }
+}
+
 export class RunAlreadyActiveError extends Error {
   constructor(campaignId: string) {
     super(`campaign ${campaignId} already has an active run`);
@@ -96,6 +103,7 @@ export async function markImportsDone(pool: Pool, campaignId: string): Promise<C
   );
   if (rows[0]) return rows[0].status;
   const cur = await pool.query('SELECT status FROM campaigns WHERE id = $1', [campaignId]);
+  if (!cur.rows[0]) throw new CampaignNotFoundError(campaignId);
   return cur.rows[0].status;
 }
 
@@ -108,7 +116,7 @@ export async function startRun(pool: Pool, campaignId: string): Promise<{ runId:
        WHERE c.id = $1 FOR UPDATE OF c`,
       [campaignId],
     );
-    if (!c.rows[0]) throw new Error(`campaign ${campaignId} not found`);
+    if (!c.rows[0]) throw new CampaignNotFoundError(campaignId);
     const status: CampaignStatus = c.rows[0].status;
     const active = await client.query(
       `SELECT 1 FROM campaign_runs WHERE campaign_id = $1 AND status IN ('queued', 'running') LIMIT 1`,
@@ -134,32 +142,45 @@ export async function startRun(pool: Pool, campaignId: string): Promise<{ runId:
   });
 }
 
-/** Derives the final run status from its jobs; updates run and campaign. Idempotent. */
+/**
+ * Derives the final run status from its jobs. Returns 'running' (mutating nothing) while any job
+ * is queued/running. Otherwise, under locks (campaign then run, like startRun), finalizes the run
+ * and moves the campaign out of 'running' only if this is its latest run. Idempotent.
+ */
 export async function refreshRunStatus(
   pool: Pool,
   runId: string,
-): Promise<'completed' | 'partial' | 'failed'> {
-  const { rows } = await pool.query(
-    `SELECT count(*) AS total, count(*) FILTER (WHERE status = 'failed') AS failed
-     FROM jobs WHERE run_id = $1`,
-    [runId],
-  );
-  const total = Number(rows[0].total);
-  const failed = Number(rows[0].failed);
-  const status = total > 0 && failed === total ? 'failed' : failed > 0 ? 'partial' : 'completed';
-  await inTx(pool, async (client) => {
-    const r = await client.query(
-      `UPDATE campaign_runs SET status = $2, finished_at = COALESCE(finished_at, now())
-       WHERE id = $1 RETURNING campaign_id`,
+): Promise<'running' | 'completed' | 'partial' | 'failed'> {
+  const owner = await pool.query('SELECT campaign_id FROM campaign_runs WHERE id = $1', [runId]);
+  if (!owner.rows[0]) throw new Error(`run ${runId} not found`);
+  const campaignId: string = owner.rows[0].campaign_id;
+  return inTx(pool, async (client) => {
+    const c = await client.query('SELECT status FROM campaigns WHERE id = $1 FOR UPDATE', [campaignId]);
+    const run = await client.query('SELECT status FROM campaign_runs WHERE id = $1 FOR UPDATE', [runId]);
+    const before: string = run.rows[0].status;
+    if (before !== 'running' && before !== 'queued') return before as 'completed' | 'partial' | 'failed';
+    const { rows } = await client.query(
+      `SELECT count(*) AS total,
+              count(*) FILTER (WHERE status IN ('queued', 'running')) AS pending,
+              count(*) FILTER (WHERE status = 'failed') AS failed
+       FROM jobs WHERE run_id = $1`,
+      [runId],
+    );
+    const total = Number(rows[0].total);
+    const failed = Number(rows[0].failed);
+    if (Number(rows[0].pending) > 0) return 'running';
+    const status = total > 0 && failed === total ? 'failed' : failed > 0 ? 'partial' : 'completed';
+    await client.query(
+      'UPDATE campaign_runs SET status = $2, finished_at = COALESCE(finished_at, now()) WHERE id = $1',
       [runId, status],
     );
-    if (!r.rows[0]) throw new Error(`run ${runId} not found`);
-    const campaignId = r.rows[0].campaign_id;
-    const c = await client.query('SELECT status FROM campaigns WHERE id = $1 FOR UPDATE', [campaignId]);
-    if (c.rows[0].status === 'running') {
+    const latest = await client.query('SELECT max(id) AS id FROM campaign_runs WHERE campaign_id = $1', [
+      campaignId,
+    ]);
+    if (latest.rows[0].id === runId && c.rows[0].status === 'running') {
       const next = transitionCampaign('running', `run_${status}`);
       await client.query('UPDATE campaigns SET status = $2 WHERE id = $1', [campaignId, next]);
     }
+    return status;
   });
-  return status;
 }
