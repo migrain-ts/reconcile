@@ -1,5 +1,9 @@
 import type { Pool } from 'pg';
-import { claimNext, complete, fail, heartbeat, type Job, type JobKind } from '@reconcile/db';
+import * as realQueue from '@reconcile/db';
+import type { Job, JobKind } from '@reconcile/db';
+
+/** Queue operations; injectable for tests. */
+export type Queue = Pick<typeof realQueue, 'claimNext' | 'heartbeat' | 'complete' | 'fail'>;
 
 export interface Logger {
   info(obj: object, msg?: string): void;
@@ -30,6 +34,8 @@ export interface RunWorkerOptions {
   pollMs: number;
   signal: AbortSignal;
   logger?: Logger;
+  /** Defaults to the real db queue. */
+  queue?: Queue;
 }
 
 /** Sleeps ms, resolving early on abort. */
@@ -48,6 +54,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 
 async function execute(opts: RunWorkerOptions, ctx: JobContext, job: Job): Promise<void> {
   const { pool, leaseSeconds, maxAttempts } = opts;
+  const { heartbeat, complete, fail } = opts.queue ?? realQueue;
   const handler = opts.handlers[job.kind];
   if (!handler) {
     await fail(pool, job.id, ctx.workerId, `no handler for kind ${job.kind}`, maxAttempts);
@@ -61,11 +68,22 @@ async function execute(opts: RunWorkerOptions, ctx: JobContext, job: Job): Promi
       .catch((e) => ctx.logger.error({ jobId: job.id, err: String(e) }, 'heartbeat failed'));
   }, (leaseSeconds / 3) * 1000);
   try {
-    await handler(ctx, job);
-    await complete(pool, job.id, ctx.workerId);
-  } catch (e) {
-    ctx.logger.error({ jobId: job.id, err: String(e) }, 'job failed');
-    await fail(pool, job.id, ctx.workerId, e instanceof Error ? e.message : String(e), maxAttempts);
+    let handled = false;
+    try {
+      await handler(ctx, job);
+      handled = true;
+    } catch (e) {
+      ctx.logger.error({ jobId: job.id, err: String(e) }, 'job failed');
+      await fail(pool, job.id, ctx.workerId, e instanceof Error ? e.message : String(e), maxAttempts);
+    }
+    if (handled) {
+      try {
+        await complete(pool, job.id, ctx.workerId);
+      } catch (e) {
+        // Handler succeeded: leave the job to lease expiry (at-least-once), never fail it.
+        ctx.logger.error({ jobId: job.id, err: String(e) }, 'complete failed');
+      }
+    }
   } finally {
     clearInterval(timer);
   }
@@ -77,14 +95,14 @@ async function slotLoop(opts: RunWorkerOptions, slot: number): Promise<void> {
   const ctx: JobContext = { pool, logger, workerId: `${process.pid}-${slot}` };
   while (!signal.aborted) {
     try {
-      const job = await claimNext(pool, ctx.workerId, leaseSeconds, maxAttempts);
+      const job = await (opts.queue ?? realQueue).claimNext(pool, ctx.workerId, leaseSeconds, maxAttempts);
       if (!job) {
         await sleep(pollMs, signal);
         continue;
       }
       await execute(opts, ctx, job);
     } catch (e) {
-      console.error(`worker ${ctx.workerId} loop error: ${String(e)}`);
+      logger.error({ workerId: ctx.workerId, err: String(e) }, 'worker loop error');
       await sleep(pollMs, signal);
     }
   }

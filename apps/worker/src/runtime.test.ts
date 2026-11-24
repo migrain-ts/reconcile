@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Pool } from 'pg';
+import * as db from '@reconcile/db';
 import { claimNext, enqueue, type JobKind } from '@reconcile/db';
 import { withTestDb } from '@reconcile/db/testing';
 import { runWorker, type Handler } from './runtime.js';
@@ -124,5 +125,42 @@ describe('runWorker', () => {
       ac.abort();
       await p;
       expect((await statuses(pool))[0]).toMatchObject({ status: 'done', attempts: 1 });
+    }));
+
+  it('complete() error after a successful handler: no fail call, loop keeps running', () =>
+    withTestDb(async (pool) => {
+      await addJobs(pool, 2);
+      const ac = new AbortController();
+      let failCalls = 0;
+      let completeCalls = 0;
+      const errors: string[] = [];
+      const queue = {
+        ...db,
+        complete: async (...a: Parameters<typeof db.complete>) => {
+          if (completeCalls++ === 0) throw new Error('db down');
+          return db.complete(...a);
+        },
+        fail: async (...a: Parameters<typeof db.fail>) => {
+          failCalls++;
+          return db.fail(...a);
+        },
+      };
+      const logger = { info() {}, warn() {}, error: (_o: object, m?: string) => void errors.push(m ?? '') };
+      const handler: Handler = async () => {};
+      const p = runWorker({
+        ...base,
+        pool,
+        handlers: { import: handler },
+        concurrency: 1,
+        signal: ac.signal,
+        queue,
+        logger,
+      });
+      await until(async () => (await statuses(pool)).some((s) => s.status === 'done'));
+      ac.abort();
+      await p;
+      expect(failCalls).toBe(0);
+      expect(errors.length).toBeGreaterThan(0);
+      expect((await statuses(pool)).map((s) => s.status)).toEqual(['running', 'done']);
     }));
 });
