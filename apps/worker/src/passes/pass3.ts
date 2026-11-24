@@ -249,7 +249,11 @@ export async function runPass3(
     };
 
     /** One day: `core` ledgers, `eachCompetitor` visits the other unmatched ledgers within 2w. */
-    const step = async (core: Row[], eachCompetitor: (fn: (l: Row) => void) => void): Promise<void> => {
+    const step = async (dayRows: Row[], eachCompetitor: (fn: (l: Row) => void) => void): Promise<void> => {
+      // Ledgers of this day already consumed by an earlier step (member of an N:1 group of an earlier
+      // day, or blocked in an ambiguity) are not core: every use of `core` below sees only available rows.
+      const core = dayRows.filter((l) => !l.used && !l.blocked);
+      if (core.length === 0) return;
       const d = core[0]!.day;
       await slide(core[0]!.currency, d - w, d + w);
       const banks = win.filter((b) => !b.used && !b.blocked);

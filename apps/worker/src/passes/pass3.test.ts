@@ -86,6 +86,14 @@ async function anomalies(pool: Pool) {
   return rows;
 }
 
+/** Invariant: transaction ids in more than one active match_item (must be empty). */
+async function duplicatedActiveItems(pool: Pool): Promise<string[]> {
+  const { rows } = await pool.query(
+    `SELECT transaction_id FROM match_items WHERE active GROUP BY 1 HAVING count(*) > 1 ORDER BY 1`,
+  );
+  return rows.map((r) => r.transaction_id);
+}
+
 const FEB = '2025-02-01';
 
 describe('runPass3', () => {
@@ -232,6 +240,35 @@ describe('runPass3', () => {
       }
     }));
 
+  it('a later-day ledger consumed by an N:1 group is not matched again on its own day (pages 1, 3, 1000)', () =>
+    withTestDb(async (pool) => {
+      const { campaignId, runId } = await setupRun(pool);
+      const ls = [];
+      for (const [amount, date] of [
+        [1_000, '2025-02-10'],
+        [2_000, '2025-02-12'],
+        [3_000, '2025-02-14'],
+      ] as const) {
+        ls.push(await tx(pool, campaignId, { side: 'ledger', amount, date, ref: 'G3', cp: `c${amount}` }));
+      }
+      const b1 = await tx(pool, campaignId, { side: 'bank', amount: 6_000, date: '2025-02-12', ref: 'G3', cp: 'bank' });
+      // 1:1 candidate of the Feb 14 member (score 0.80 >= proposeScore).
+      await tx(pool, campaignId, { side: 'bank', amount: 3_000, date: '2025-02-14', cp: 'c3000' });
+      for (const page of [1, 3, 1000]) {
+        expect(await runPass3(ctx(pool), job(runId, campaignId, FEB), { page })).toEqual({
+          auto: 0,
+          proposed: 1,
+          ambiguous: 0,
+          oversizedBlocks: 0,
+          oversizedGroups: 0,
+        });
+        expect(await matches(pool)).toEqual([
+          { pass: 3, status: 'proposed', kind: 'many_to_one', job_id: '4000', run_id: runId, l: ls, b: [b1] },
+        ]);
+        expect(await duplicatedActiveItems(pool)).toEqual([]);
+      }
+    }));
+
   it('N:1 over several days with two valid combinations -> no match, one ambiguous_group anomaly', () =>
     withTestDb(async (pool) => {
       const { campaignId, runId } = await setupRun(pool);
@@ -325,6 +362,7 @@ describe('runPass3', () => {
       for (const page of [1000, 1, 3, 50]) {
         results.push(await runPass3(ctx(pool), job(runId, campaignId, FEB), { page }));
         snaps.push(await snap());
+        expect(await duplicatedActiveItems(pool)).toEqual([]);
       }
       console.log('PAGE-independence', JSON.stringify(results[0]));
       expect(results[0]!.proposed + results[0]!.auto).toBeGreaterThan(20);
@@ -553,6 +591,7 @@ describe('runPass3 at scale', () => {
           }),
         );
 
+        expect(await duplicatedActiveItems(pool)).toEqual([]);
         // Precision over every pass-3 match (auto + proposed).
         const ok = rows.filter((r) => truthCat.has(key(r.l, r.b))).length;
         expect(ok).toBeGreaterThanOrEqual(Math.ceil(rows.length * 0.99));
