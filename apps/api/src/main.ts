@@ -23,8 +23,13 @@ const stop = (code: number) => async () => {
   if (closing) process.exit(code); // second signal: force exit
   closing = true;
   app.log.info('shutting down');
-  await app.close(); // stops accepting, ends SSE streams, waits for in-flight requests
-  await pool.end();
+  try {
+    await app.close(); // stops accepting, ends SSE streams, waits for in-flight requests
+    await pool.end();
+  } catch (err) {
+    app.log.error({ err }, 'shutdown failed');
+    process.exit(1);
+  }
   process.exit(0);
 };
 process.on('SIGTERM', stop(143));

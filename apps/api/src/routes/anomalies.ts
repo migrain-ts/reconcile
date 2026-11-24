@@ -1,6 +1,6 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { ANOMALY_TYPES } from '@reconcile/core';
-import { resolveAnomaly } from '@reconcile/db';
+import { anomaliesPage, resolveAnomaly } from '@reconcile/db';
 import { z } from 'zod';
 import { type Deps, idParams, page, pageQuery, requireCampaign, toPage } from '../http.js';
 
@@ -30,26 +30,7 @@ export const anomaliesRoutes: FastifyPluginAsyncZod<Deps> = async (app, { pool }
     async (req) => {
       await requireCampaign(pool, req.params.id);
       const { cursor, limit, type } = req.query;
-      const params: unknown[] = [req.params.id];
-      let where = 'campaign_id = $1';
-      if (type) where += ` AND type = $${params.push(type)}`;
-      if (cursor) where += ` AND id > $${params.push(cursor)}`;
-      const { rows } = await pool.query(
-        `SELECT id, type, status, run_id, transaction_ids::text[] AS transaction_ids, details, note, resolved_at, created_at
-         FROM anomalies WHERE ${where} ORDER BY id LIMIT $${params.push(limit + 1)}`,
-        params,
-      );
-      const items = rows.map((r) => ({
-        id: r.id,
-        type: r.type,
-        status: r.status,
-        runId: r.run_id,
-        transactionIds: r.transaction_ids,
-        details: r.details,
-        note: r.note,
-        resolvedAt: r.resolved_at ? r.resolved_at.toISOString() : null,
-        createdAt: r.created_at.toISOString(),
-      }));
+      const items = await anomaliesPage(pool, req.params.id, { type, cursor, limit: limit + 1 });
       return toPage(items, limit);
     },
   );

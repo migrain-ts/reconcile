@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
-import { enqueue, inTx } from '@reconcile/db';
+import { deleteImport, enqueue, inTx, retryImport } from '@reconcile/db';
+import { DuplicateImportError, registerImportRow } from '@reconcile/ingest';
 import { z } from 'zod';
 import { type Deps, HttpError, idParams, idString, page, pageQuery, requireCampaign, toPage } from '../http.js';
 
@@ -97,18 +98,21 @@ export const importsRoutes: FastifyPluginAsyncZod<Deps> = async (app, { pool, up
           if (cur.rows[0].status !== 'draft' && cur.rows[0].status !== 'ready') {
             throw new HttpError(409, 'conflict', `campaign ${campaignId} is ${cur.rows[0].status}`);
           }
-          const r = await c.query(
-            `INSERT INTO imports (campaign_id, side, sha256, file_path, source_profile_id, original_name)
-             VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${COLS}`,
-            [campaignId, side, sha, filePath, profileId, part.filename || null],
-          );
-          await enqueue(c, [{ runId: null, campaignId, kind: 'import', phase: 0, params: { importId: r.rows[0].id } }]);
-          return r.rows[0];
+          const { importId } = await registerImportRow(c, {
+            campaignId,
+            side,
+            sha256: sha,
+            filePath,
+            sourceProfileId: profileId,
+            originalName: part.filename || null,
+          });
+          await enqueue(c, [{ runId: null, campaignId, kind: 'import', phase: 0, params: { importId } }]);
+          return (await c.query(`SELECT ${COLS} FROM imports WHERE id = $1`, [importId])).rows[0];
         });
         return reply.code(201).send(row(created));
       } catch (e) {
         await rm(filePath, { force: true });
-        if ((e as { code?: string }).code === '23505') {
+        if (e instanceof DuplicateImportError) {
           const ex = await pool.query('SELECT id FROM imports WHERE campaign_id = $1 AND side = $2 AND sha256 = $3', [
             campaignId,
             side,
@@ -134,6 +138,45 @@ export const importsRoutes: FastifyPluginAsyncZod<Deps> = async (app, { pool, up
         [req.params.id, cursor ?? null, limit + 1],
       );
       return toPage(rows.map(row), limit);
+    },
+  );
+
+  app.post(
+    '/imports/:id/retry',
+    {
+      schema: {
+        tags: ['imports'],
+        description:
+          'Re-queues a failed import (status back to pending + a new import job). The worker resumes after rows_committed and re-checks the file sha256. 409 if not failed, campaign running, or the stored file is gone (file_missing).',
+        params: idParams,
+        response: { 202: importOut },
+      },
+    },
+    async (req, reply) => {
+      await retryImport(pool, req.params.id);
+      const { rows } = await pool.query(`SELECT ${COLS} FROM imports WHERE id = $1`, [req.params.id]);
+      return reply.code(202).send(row(rows[0]));
+    },
+  );
+
+  app.delete(
+    '/imports/:id',
+    {
+      schema: {
+        tags: ['imports'],
+        description:
+          'Deletes a failed import with its committed transactions and import errors (one transaction), then its stored file. Frees the (campaign, side, sha256) so a corrected file can be uploaded. 409 if not failed or campaign running.',
+        params: idParams,
+        response: { 204: z.null() },
+      },
+    },
+    async (req, reply) => {
+      const { filePath } = await deleteImport(pool, req.params.id);
+      // After the commit, best effort: a leftover file is harmless (nothing references it any more).
+      if (filePath) {
+        await rm(filePath, { force: true }).catch((err) => req.log.error({ err, importId: req.params.id }, 'could not remove import file'));
+      }
+      return reply.code(204).send(null);
     },
   );
 };

@@ -16,7 +16,7 @@ export class ReviewStateError extends Error {
 
 export class NotFoundError extends Error {
   constructor(
-    readonly entity: 'match' | 'anomaly',
+    readonly entity: 'match' | 'anomaly' | 'import',
     readonly id: string,
   ) {
     super(`${entity} ${id} not found`);

@@ -9,6 +9,9 @@ export interface Deps {
   uploadDir: string;
   /** Upload size limit in bytes (default 10 GiB). */
   maxUploadBytes?: number;
+  /** SSE run progress: poll period (default 1 s) and keep-alive ping period (default 20 s). Test hooks. */
+  progressPollMs?: number;
+  progressPingMs?: number;
 }
 
 export type App = FastifyInstance<RawServerDefault, IncomingMessage, ServerResponse, FastifyBaseLogger, ZodTypeProvider>;

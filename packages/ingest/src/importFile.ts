@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { from as copyFrom } from 'pg-copy-streams';
 import type { Side } from '@reconcile/core';
 import { normalizeRow } from './normalizeRow.js';
@@ -52,22 +52,40 @@ async function sha256File(path: string): Promise<string> {
   return hash.digest('hex');
 }
 
-export async function registerImport(
-  pool: Pool,
-  opts: { campaignId: string; side: Side; filePath: string; sourceProfileId: string | null },
-): Promise<{ importId: string }> {
-  const sha = await sha256File(opts.filePath);
+export interface ImportRowInput {
+  campaignId: string;
+  side: Side;
+  sha256: string;
+  filePath: string;
+  sourceProfileId: string | null;
+  /** Client file name, metadata only (apps/api uploads). */
+  originalName?: string | null;
+}
+
+/**
+ * Inserts the `imports` row for a file whose sha256 is already known (the API hashes while it
+ * streams the upload). The UNIQUE (campaign_id, side, sha256) violation -> DuplicateImportError.
+ * Inside a transaction, the violation aborts it: the caller rolls back.
+ */
+export async function registerImportRow(db: Pool | PoolClient, r: ImportRowInput): Promise<{ importId: string }> {
   try {
-    const { rows } = await pool.query(
-      `INSERT INTO imports (campaign_id, side, sha256, file_path, source_profile_id)
-       VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-      [opts.campaignId, opts.side, sha, opts.filePath, opts.sourceProfileId],
+    const { rows } = await db.query(
+      `INSERT INTO imports (campaign_id, side, sha256, file_path, source_profile_id, original_name)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+      [r.campaignId, r.side, r.sha256, r.filePath, r.sourceProfileId, r.originalName ?? null],
     );
     return { importId: rows[0].id as string };
   } catch (e) {
     if ((e as { code?: string }).code === '23505') throw new DuplicateImportError();
     throw e;
   }
+}
+
+export async function registerImport(
+  pool: Pool,
+  opts: { campaignId: string; side: Side; filePath: string; sourceProfileId: string | null },
+): Promise<{ importId: string }> {
+  return registerImportRow(pool, { ...opts, sha256: await sha256File(opts.filePath) });
 }
 
 /** COPY text-format escaping: backslash, tab, newline, carriage return; NUL is not storable and is dropped. */

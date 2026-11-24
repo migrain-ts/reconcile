@@ -1,11 +1,10 @@
 import { Readable } from 'node:stream';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { ANOMALY_TYPES } from '@reconcile/core';
-import { getReport } from '@reconcile/db';
+import { getReport, type MatchRow, matchesPage } from '@reconcile/db';
 import type { Pool } from 'pg';
 import { z } from 'zod';
-import { type Deps, idParams, requireCampaign } from '../http.js';
-import { type MatchOut, matchesPage } from './matches.js';
+import { type Deps, HttpError, idParams, requireCampaign } from '../http.js';
 
 /** Export page size: keyset pages of at most 5 000 matches, one query each (no client held between pages). */
 export const EXPORT_PAGE = 5000;
@@ -36,7 +35,7 @@ export function csvCell(v: string): string {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-function csvLine(m: MatchOut): string {
+function csvLine(m: MatchRow): string {
   const ledger = m.items.filter((i) => i.side === 'ledger');
   const bank = m.items.filter((i) => i.side === 'bank');
   const sum = (xs: typeof ledger) => xs.reduce((a, i) => a + BigInt(i.amountMinor), 0n).toString();
@@ -117,8 +116,12 @@ export const reportsRoutes: FastifyPluginAsyncZod<Deps> = async (app, { pool }) 
     },
     async (req, reply) => {
       const id = req.params.id;
-      await requireCampaign(pool, id);
+      const { status } = await requireCampaign(pool, id);
+      // No snapshot: pages read while passes rewrite matches could mix two states.
+      if (status === 'running') throw new HttpError(409, 'campaign_running', `campaign ${id} is running; export it once the run ended`);
       const { format } = req.query;
+      // A query error mid-stream (headers already sent) destroys the stream; Fastify then destroys the
+      // socket and logs it, so the client sees an aborted transfer, never a clean truncated 200.
       reply
         .header('content-type', format === 'csv' ? 'text/csv; charset=utf-8' : 'application/json; charset=utf-8')
         .header('content-disposition', `attachment; filename="campaign-${id}-matches.${format}"`);

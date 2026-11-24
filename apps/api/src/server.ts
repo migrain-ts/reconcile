@@ -12,6 +12,7 @@ import {
 } from 'fastify-type-provider-zod';
 import {
   CampaignNotFoundError,
+  ImportStateError,
   InvalidTransitionError,
   NotFoundError,
   ReviewStateError,
@@ -47,6 +48,9 @@ function toHttp(err: FastifyError | Error): { status: number; body: Record<strin
   }
   if (err instanceof ReviewStateError) return { status: 409, body: { error: 'conflict', code: err.code, message: err.message } };
   if (err instanceof RunAlreadyActiveError) return { status: 409, body: { error: 'conflict', code: 'RUN_ALREADY_ACTIVE', message: err.message } };
+  if (err instanceof ImportStateError) {
+    return { status: 409, body: { error: err.code === 'FILE_MISSING' ? 'file_missing' : 'conflict', code: err.code, message: err.message } };
+  }
   if (err instanceof InvalidTransitionError) return { status: 409, body: { error: 'conflict', code: 'INVALID_TRANSITION', message: err.message } };
   // Fastify / plugin client errors (malformed JSON, body too large, multipart limits...): their messages are safe.
   const sc = (err as FastifyError).statusCode;
@@ -66,6 +70,9 @@ export function buildServer(deps: Deps, opts: ServerOptions = {}): App {
     if (status >= 500) req.log.error({ err }, 'request failed');
     return reply.code(status).send(body);
   });
+  app.setNotFoundHandler((req, reply) =>
+    reply.code(404).send({ error: 'not_found', message: `route ${req.method} ${req.url.split('?')[0]} not found` }),
+  );
 
   if (opts.corsOrigin?.length) app.register(cors, { origin: opts.corsOrigin });
   app.register(multipart, { limits: { fileSize: deps.maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES, files: 1 } });
