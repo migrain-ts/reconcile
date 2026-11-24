@@ -101,6 +101,13 @@ describe('text normalisation', () => {
     expect(normalizeText('  Café-Du  MARCHÉ ')).toBe('cafe du marche');
     expect(normalizeText('')).toBe('');
   });
+  it('keeps non-Latin combining marks', () => {
+    expect(normalizeText('が')).not.toBe(normalizeText('か'));
+    expect(normalizeText('ば')).not.toBe(normalizeText('は'));
+    expect(normalizeReference('が')).not.toBe(normalizeReference('か'));
+    expect(normalizeText('कि')).not.toBe(normalizeText('की'));
+    expect(normalizeText('Café-Du')).toBe('cafe du');
+  });
   it('keeps non-Latin letters', () => {
     expect(normalizeText('Магазин Ромашка')).toBe('магазин ромашка');
     expect(normalizeText('Магазин')).not.toBe(normalizeText('Аптека'));
