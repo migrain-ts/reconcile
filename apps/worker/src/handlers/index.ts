@@ -1,6 +1,7 @@
 import type { JobKind } from '@reconcile/db';
 import { runPass1 } from '../passes/pass1.js';
 import { runPass2 } from '../passes/pass2.js';
+import { runPass3 } from '../passes/pass3.js';
 import type { Handler } from '../runtime.js';
 import { importHandler } from './import.js';
 
@@ -12,5 +13,8 @@ export const handlers: Partial<Record<JobKind, Handler>> = {
   },
   pass2: async (ctx, job) => {
     await runPass2(ctx, job);
+  },
+  pass3: async (ctx, job) => {
+    await runPass3(ctx, job);
   },
 };
