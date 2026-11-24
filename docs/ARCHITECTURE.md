@@ -86,6 +86,12 @@ completed|partial|failed --relaunch--> ready   running --run_failed-->    failed
 - Rule sets are per-campaign `rule_sets` rows edited in place (no versioning); runs are protected by their `rule_snapshot`.
 - `markImportsDone` / `startRun` throw `CampaignNotFoundError` for an unknown campaign.
 
+### db / reports (`src/reports.ts`)
+
+Definitions (R22): a transaction is **matched** if it is in an active `match_items` row of an `auto` or `validated` match; **proposed** if in an active item of a `proposed` match (awaiting review: not an orphan, but unmatched for the rate); `imported` = transactions of the campaign (both sides); `unmatched = imported - matched`; `matchRate = matched / imported`, `0` when `imported = 0` (never NaN/Infinity, also for empty or single-side campaigns).
+- `campaignCounts(db, campaignId) -> { imported, matched, proposed }`: one query (count of transactions + `matches` join active `match_items` with status filters). Shared by finalize (run_stats) and `getReport`.
+- `getReport(pool, campaignId) -> { imported, matched, unmatched, proposed, anomalies, matchRate, durationMs }`: live counts (`campaignCounts`); `anomalies: Record<AnomalyType, number>` with every type present (0 when absent), counted by `anomalies.run_id` of the **latest finished run** (highest id with status `completed` or `partial`; all anomaly statuses counted); `durationMs` = that run's `finished_at - started_at`, `null` when the campaign has no finished run (then all anomaly counts are 0). A queued/running or `failed` run is ignored. Unknown campaign -> `CampaignNotFoundError`. `AnomalyType` / `ANOMALY_TYPES` live in `@reconcile/core` (`types.ts`).
+
 ## packages/ingest
 
 Turns a source file into `NormalizedTx` using a **source profile** (zod `sourceProfileSchema`, type `SourceProfile`): `format` (csv|json|ndjson), `csv {delimiter, hasHeader, encoding utf-8|latin1}`, `columns` (name map; `amount` and `bookedOn` required; `externalId`, `currency`, `reference`, `counterparty`, `label` optional), `defaultCurrency`, `dateFormat`, `decimalSeparator`, `thousandSeparator`, `signConvention` (`as-is`|`invert`). Presets in `presets.ts`: `csvFr`, `csvUs`, `ndjson`.
@@ -144,6 +150,7 @@ Notes for the evaluator (Task 18):
 ## apps/worker
 
 Runtime (`src/runtime.ts`): `runWorker({ pool, handlers, concurrency, leaseSeconds, maxAttempts, pollMs, signal })` starts one async loop per slot (0..concurrency-1), each with a unique `workerId` `<pid>-<slot>`. A slot loop: `claimNext` -> run the handler registered for `job.kind` -> `complete`; a throwing handler -> `fail` (requeue until `maxAttempts`, then failed); a kind with no handler -> `fail` with `no handler for kind <kind>`. When no job is claimable the slot sleeps `pollMs` (abortable); a claim error is logged on one line and retried after `pollMs`.
+- Run completion: after every job that has a `run_id` (completed, failed or requeued), the slot calls `refreshRunStatus(runId)` (best effort, error logged). It is a no-op while any job of the run is queued/running, so the call that follows the last terminal job (normally `finalize`, phase 6) moves the run to `completed`/`partial`/`failed` and the campaign out of `running`. It lives in the runtime, not in the finalize handler, because the finalize job is still `running` while its handler runs. Not covered: a job failed by lease expiry inside `claimNext` (no slot ends it), refreshed only by the next job end of that run.
 - Heartbeat: while a handler runs, `heartbeat` fires every `leaseSeconds/3` seconds (timer cleared in a `finally`). If it returns false (lease lost) a warning is logged; the handler still finishes and `complete`/`fail` are then no-ops.
 - Graceful shutdown: on `signal` abort no new job is claimed, in-flight handlers are awaited, and `runWorker` resolves once every slot has ended. `main.ts` wires SIGTERM/SIGINT to the AbortController.
 - Handlers receive `JobContext { pool, logger, workerId }` (`Logger` = `info/warn/error(obj, msg?)`, console default; pino plugs in later). The registry is the `handlers` object in `src/handlers/index.ts` (also exported from the package index); tasks register job kinds there.
@@ -247,6 +254,35 @@ Without `003` (only `transactions_pass1_idx`): same join, but the date bound is 
   - Month-edge seam: the cursor is month-bounded, so ledgers of the adjacent month are not competitors. Ledgers on the 31st and on the 1st competing for one bank are never seen together (each is decided by its own month's job).
   - Banks blocked as ambiguous stay blocked for the rest of the job.
 - Ground truth (bench 20k, seed 7, handlers pass1 -> pass2 -> pass3 by phase): fuzzyLabel 1226 / 1347 found (91%), all `proposed`; oneToMany 206 / 206 (`many_to_one`, `proposed`); 0 wrong matches; 80 `ambiguous` units -> 80 `ambiguous_pair` anomalies and no match on them. The generator's fuzzyLabel banks have no reference, so no pass-3 match is `auto` on this dataset.
+
+### worker / finalize — anomalies & run_stats (`src/passes/finalize.ts`)
+
+`runFinalize(ctx, job): Promise<void>`, job kind `finalize` (phase 6, params `{}`), rules = the run's `rule_snapshot`. One job transaction (`inJobTransaction`: `PASS_SETTINGS`, per-job advisory lock), set-based SQL only, nothing streamed to Node:
+1. `DELETE FROM anomalies WHERE job_id = <this job> AND type <> 'ambiguous'`: replay re-creates the same set, never duplicates. `ambiguous` anomalies belong to pass 3 (R4): finalize never creates, deletes or modifies them, it only counts them.
+2. Residue: `CREATE TEMP TABLE finalize_residue ON COMMIT DROP` = transactions of the campaign in no active `match_items` row (so `proposed` rows are not orphans), under the planner guard (`NOT EXISTS (... OFFSET 0)`, one `match_items_active_tx_uq` probe per row; `transactions_pass2_idx` covers every column: index-only, `Heap Fetches: 0`). Then `SET LOCAL enable_seqscan = on` (the other statements have no `match_items` anti-join; they read the unindexed temp table or join whole sets) and `ANALYZE finalize_residue`.
+3. Anomalies (all with `campaign_id`, `run_id`, `job_id`):
+   - `orphan_ledger` / `orphan_bank`: one per residue row, `transaction_ids = {id}`. Rows of a pass-3 ambiguity or of a rejected (inactive) match are orphans too.
+   - `currency_diff`: residue ledger + bank with the same non-empty `reference_norm`, same `amount_minor`, `|Δdays| <= tolerance.dateWindowDays` (pass 2's window: "pass 1/2 would have matched it but for the currency") and different currencies; only unique pairs (each side has exactly one such candidate, like R19); multi-candidate cases are ignored, never turned into `ambiguous`. `details {ledger_currency, bank_currency, amount_minor, date_gap_days}`. Both rows are also orphans.
+   - `duplicate`: same `dedup_key` >= 2 times within one side of the campaign (NULL keys ignored; the same key on both sides is not a duplicate). One anomaly per group, `transaction_ids` = the first 50 ids by id, `details {side, dedup_key, count, listed}` (bounded row whatever the group size). `dedup_key` hashes every normalized field including `external_id`, so it flags re-imported identical lines, not copies that got a new id.
+   - `amount_diff` / `date_gap`: accepted matches (`auto`|`validated`, active items) with `sum(bank) - sum(ledger) <> 0` / `max(booked_on) - min(booked_on) <> 0` (groups included); one anomaly per match and type, `transaction_ids` = all its rows, `details {match_id, amount_delta_minor, date_gap_days}`. Pass-1 matches are skipped (equal amount and date by construction). Anomaly types may overlap (a duplicate row can also be an orphan).
+4. `run_stats` upsert (`ON CONFLICT (run_id)`): `imported`, `matched`, `unmatched` (`campaignCounts`, R22), `anomalies` = all anomalies of the run (pass-3 ones included), `match_rate` (0 when nothing imported), `duration_ms` = now - run `started_at` (the run is not finished yet).
+
+The run status is then refreshed by the runtime (see Runtime above). Run with a failed job (e.g. a pass-2 month): finalize still runs (failed is terminal for the phase barrier) and the run ends `partial`.
+
+Performance, 1M synthetic rows (`seedSynthetic` + dedup keys with 1% duplicates, passes 1-2 done, VACUUM ANALYZE, same machine as pass 1), `EXPLAIN (ANALYZE, BUFFERS)`:
+
+| step | plan | time |
+|---|---|---|
+| residue | Index Only Scan `transactions_pass2_idx` (Heap Fetches 0) + SubPlan Index Only Scan `match_items_active_tx_uq` x 1M | 1.1 s |
+| orphans (295k rows) | Seq Scan temp + Sort; FK trigger `anomalies_campaign_id_fkey` 0.67 s | 1.5-1.9 s |
+| currency_diff | Merge Join temp x temp on (reference_norm, amount_minor) | 0.4 s |
+| duplicate (10k groups) | Seq Scan transactions -> Sort (side, dedup_key "C", id) external 56 MB -> WindowAgg -> GroupAggregate | 1.8 s (3.2 s with the locale collation) |
+| amount_diff / date_gap (63k) | Hash Join matches / match_items / transactions (seq scans) | 0.8-1.0 s |
+| counts | parallel seq scans + hash join | 0.12-0.2 s |
+
+Whole job 5.7 s at 1M (replay 5.75 s, identical anomaly counts). With `enable_seqscan = off` the duplicate / match-diff / counts statements are no faster (1.8 / 1.1 / 0.28 s), so the guard is only kept for the residue. No new index (no `004`): the only full read without a usable index is the duplicate sort (one pass over the campaign); an index `(campaign_id, side, dedup_key, id)` would remove that sort but costs a third large index on the hot table (40-char keys) at import time. Not measured at 10M (Task 19); expected roughly linear plus the sort (n log n): ~1 min.
+
+Ground truth (bench 20k, seed 7, passes 1 -> 2 -> 3 -> finalize through the registered handlers): `orphan_ledger` 1570 flagged, recall 100% of 1120 `orphanLedger`, extras = 169 `duplicate` copies + 160 `ambiguous` ledgers + 121 `fuzzyLabel` ledgers pass 3 missed (precision 71%); `orphan_bank` 1400, recall 100% of 1199, extras = 80 `ambiguous` + 121 `fuzzyLabel` banks (precision 86%); `amount_diff` / `date_gap` = exactly the 611 `amountDiff` / 578 `dateShift` units (100% / 100%); `duplicate` 0 of 169 (the generator's copies have a new id, hence a different `dedup_key`; they surface as `orphan_ledger`). Extra orphans are rows the engine legitimately left unmatched, never rows of a matched category.
 
 ## apps/web
 

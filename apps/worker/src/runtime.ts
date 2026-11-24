@@ -89,6 +89,20 @@ async function execute(opts: RunWorkerOptions, ctx: JobContext, job: Job): Promi
   }
 }
 
+/**
+ * After a job of a run ended (complete or fail): refreshRunStatus finalizes the run (and campaign)
+ * once all its jobs are terminal, a no-op ('running') before. Done here, not in the finalize
+ * handler, since a running job (finalize itself) keeps the run pending. Best effort: logged.
+ */
+async function refreshRun(pool: Pool, ctx: JobContext, job: Job): Promise<void> {
+  if (!job.runId) return;
+  try {
+    await realQueue.refreshRunStatus(pool, job.runId);
+  } catch (e) {
+    ctx.logger.error({ jobId: job.id, runId: job.runId, err: String(e) }, 'run status refresh failed');
+  }
+}
+
 async function slotLoop(opts: RunWorkerOptions, slot: number): Promise<void> {
   const { pool, signal, pollMs, leaseSeconds, maxAttempts } = opts;
   const logger = opts.logger ?? consoleLogger;
@@ -101,6 +115,7 @@ async function slotLoop(opts: RunWorkerOptions, slot: number): Promise<void> {
         continue;
       }
       await execute(opts, ctx, job);
+      await refreshRun(pool, ctx, job);
     } catch (e) {
       logger.error({ workerId: ctx.workerId, err: String(e) }, 'worker loop error');
       await sleep(pollMs, signal);
