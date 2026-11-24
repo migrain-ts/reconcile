@@ -1,1 +1,3 @@
-export {};
+export { createPool } from './pool.js';
+export type { Pool } from './pool.js';
+export { runMigrations } from './migrate.js';

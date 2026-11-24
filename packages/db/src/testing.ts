@@ -1,0 +1,38 @@
+import { randomBytes } from 'node:crypto';
+import pg from 'pg';
+import { runMigrations } from './migrate.js';
+
+const ENV = 'RECONCILE_TEST_PG_URL';
+let lazy: Promise<string> | undefined;
+
+/** Admin URL of a shared Postgres: from globalSetup (env), else one lazily started container per process. */
+async function adminUrl(): Promise<string> {
+  if (process.env[ENV]) return process.env[ENV];
+  lazy ??= (async () => {
+    const { PostgreSqlContainer } = await import('@testcontainers/postgresql');
+    const c = await new PostgreSqlContainer('postgres:17').start();
+    return c.getConnectionUri(); // container reaped by testcontainers' Ryuk at process exit
+  })();
+  return lazy;
+}
+
+/** Runs fn against a fresh, migrated database; the database is dropped afterwards. */
+export async function withTestDb(fn: (pool: pg.Pool) => Promise<void>): Promise<void> {
+  const base = await adminUrl();
+  const name = `t_${randomBytes(6).toString('hex')}`;
+  const admin = new pg.Client({ connectionString: base });
+  await admin.connect();
+  const url = new URL(base);
+  url.pathname = `/${name}`;
+  let pool: pg.Pool | undefined;
+  try {
+    await admin.query(`CREATE DATABASE ${name}`);
+    pool = new pg.Pool({ connectionString: url.toString(), max: 4 });
+    await runMigrations(pool);
+    await fn(pool);
+  } finally {
+    await pool?.end();
+    await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+    await admin.end();
+  }
+}

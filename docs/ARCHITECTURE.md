@@ -35,6 +35,19 @@ All functions are pure and deterministic. Money is `bigint` minor units; no floa
 
 ## packages/db
 
+### db / schema (`migrations/001_init.sql`, `src/migrate.ts`, `src/pool.ts`)
+
+- `runMigrations(pool)`: applies `migrations/NNN_*.sql` in name order, one transaction per file, recorded in `schema_migrations`; idempotent, serialized by an advisory lock. `createPool(url?)` defaults to `DATABASE_URL`.
+- Tables: `source_profiles`, `rule_sets` (versioned definition jsonb), `campaigns`, `campaign_runs` (`rule_snapshot` jsonb), `imports` (`UNIQUE(campaign_id, side, sha256)`, `file_path`, `rows_committed`), `import_errors`, `transactions` (NormalizedTx columns + `campaign_id`, `import_id`, nullable `raw` jsonb that is NOT populated, for storage budget), `matches`, `match_items`, `anomalies` (types: orphan_ledger, orphan_bank, duplicate, amount_diff, currency_diff, date_gap, ambiguous; status open|accepted|dismissed), `jobs` (claim index on `(status, phase, id)`), `run_stats`.
+- Integrity lock: `match_items` has a UNIQUE partial index on `(transaction_id) WHERE active`; a second active match on a transaction fails with `23505`.
+- Indexes on `transactions`: only the PK and `(campaign_id, side, bucket)`. Matching indexes are added later from `EXPLAIN` evidence.
+- FK decision: FKs on cold/low-volume links (campaigns, runs, imports, import_errors, matches, match_items.match_id). No FK on `transactions.campaign_id`/`import_id` nor `match_items.transaction_id` (hot, COPY/bulk insert speed at 10M rows); integrity there is enforced by the application and the partial unique index.
+- Type convention: money is `bigint` minor units. `pg` returns int8 as a string and we keep that default (no global type parser): ids are strings, amounts are converted with `BigInt(str)`.
+
+### db / test harness (`src/testing.ts`, `src/globalSetup.ts`)
+
+- `withTestDb(fn)` (import from `@reconcile/db/testing`): creates a fresh database on a shared Postgres 17 testcontainer, runs migrations, calls `fn(pool)`, drops the database. The container is started once per vitest run by `@reconcile/db/globalSetup` (env `RECONCILE_TEST_PG_URL`); without that globalSetup it is started lazily once per process. Other packages can add `globalSetup: ['@reconcile/db/globalSetup']` to share one container.
+
 ## packages/ingest
 
 ## packages/bench
