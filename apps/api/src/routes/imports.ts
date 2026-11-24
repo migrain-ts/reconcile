@@ -1,0 +1,139 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
+import { mkdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import { enqueue, inTx } from '@reconcile/db';
+import { z } from 'zod';
+import { type Deps, HttpError, idParams, idString, page, pageQuery, requireCampaign, toPage } from '../http.js';
+
+export const DEFAULT_MAX_UPLOAD_BYTES = 10 * 1024 ** 3; // 10 GiB
+
+const importOut = z.object({
+  id: z.string(),
+  campaignId: z.string(),
+  side: z.enum(['ledger', 'bank']),
+  sha256: z.string(),
+  status: z.string(),
+  rowsCommitted: z.string(),
+  sourceProfileId: z.string().nullable(),
+  originalName: z.string().nullable(),
+  createdAt: z.string(),
+});
+
+const COLS = 'id, campaign_id, side, sha256, status, rows_committed, source_profile_id, original_name, created_at';
+
+const row = (r: Record<string, string | null> & { created_at: Date }) => ({
+  id: r.id!,
+  campaignId: r.campaign_id!,
+  side: r.side as 'ledger' | 'bank',
+  sha256: r.sha256!,
+  status: r.status!,
+  rowsCommitted: r.rows_committed!,
+  sourceProfileId: r.source_profile_id,
+  originalName: r.original_name,
+  createdAt: r.created_at.toISOString(),
+});
+
+/** Hashes (sha256) and counts the bytes flowing through. */
+function hashing() {
+  const hash = createHash('sha256');
+  const t = new Transform({
+    transform(chunk: Buffer, _enc, cb) {
+      hash.update(chunk);
+      cb(null, chunk);
+    },
+  });
+  return { t, digest: () => hash.digest('hex') };
+}
+
+export const importsRoutes: FastifyPluginAsyncZod<Deps> = async (app, { pool, uploadDir, maxUploadBytes }) => {
+  const max = maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES;
+
+  app.post(
+    '/campaigns/:id/imports',
+    {
+      schema: {
+        tags: ['imports'],
+        description:
+          'multipart/form-data with one `file` part, streamed to disk (sha256 computed on the fly). Creates the import and enqueues its `import` job.',
+        consumes: ['multipart/form-data'],
+        params: idParams,
+        querystring: z.object({ side: z.enum(['ledger', 'bank']), profileId: idString }),
+        response: { 201: importOut },
+      },
+    },
+    async (req, reply) => {
+      const campaignId = req.params.id;
+      const { side, profileId } = req.query;
+      const { status } = await requireCampaign(pool, campaignId);
+      if (status !== 'draft' && status !== 'ready') {
+        throw new HttpError(409, 'conflict', `campaign ${campaignId} is ${status}: imports are accepted only while draft or ready`);
+      }
+      const p = await pool.query('SELECT 1 FROM source_profiles WHERE id = $1', [profileId]);
+      if (!p.rows[0]) throw new HttpError(400, 'bad_request', `unknown profileId ${profileId}`);
+
+      const part = await req.file({ limits: { fileSize: max, files: 1 } });
+      if (!part) throw new HttpError(400, 'bad_request', 'a multipart file part is required');
+      // Server-generated name: the client filename is metadata only, never part of a path.
+      await mkdir(uploadDir, { recursive: true });
+      const filePath = join(uploadDir, `${randomUUID()}.upload`);
+      const h = hashing();
+      try {
+        await pipeline(part.file, h.t, createWriteStream(filePath, { flags: 'wx' }));
+        if (part.file.truncated) throw new HttpError(413, 'payload_too_large', `file exceeds ${max} bytes`);
+      } catch (e) {
+        await rm(filePath, { force: true });
+        throw e;
+      }
+      const sha = h.digest();
+
+      try {
+        const created = await inTx(pool, async (c) => {
+          // Lock the campaign: serializes with startRun, so no import is added under a starting run.
+          const cur = await c.query('SELECT status FROM campaigns WHERE id = $1 FOR UPDATE', [campaignId]);
+          if (cur.rows[0].status !== 'draft' && cur.rows[0].status !== 'ready') {
+            throw new HttpError(409, 'conflict', `campaign ${campaignId} is ${cur.rows[0].status}`);
+          }
+          const r = await c.query(
+            `INSERT INTO imports (campaign_id, side, sha256, file_path, source_profile_id, original_name)
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${COLS}`,
+            [campaignId, side, sha, filePath, profileId, part.filename || null],
+          );
+          await enqueue(c, [{ runId: null, campaignId, kind: 'import', phase: 0, params: { importId: r.rows[0].id } }]);
+          return r.rows[0];
+        });
+        return reply.code(201).send(row(created));
+      } catch (e) {
+        await rm(filePath, { force: true });
+        if ((e as { code?: string }).code === '23505') {
+          const ex = await pool.query('SELECT id FROM imports WHERE campaign_id = $1 AND side = $2 AND sha256 = $3', [
+            campaignId,
+            side,
+            sha,
+          ]);
+          throw new HttpError(409, 'duplicate_import', 'this file was already imported for this campaign and side', {
+            importId: ex.rows[0]?.id ?? null,
+          });
+        }
+        throw e;
+      }
+    },
+  );
+
+  app.get(
+    '/campaigns/:id/imports',
+    { schema: { tags: ['imports'], params: idParams, querystring: pageQuery, response: { 200: page(importOut) } } },
+    async (req) => {
+      await requireCampaign(pool, req.params.id);
+      const { cursor, limit } = req.query;
+      const { rows } = await pool.query(
+        `SELECT ${COLS} FROM imports WHERE campaign_id = $1 AND ($2::bigint IS NULL OR id > $2) ORDER BY id LIMIT $3`,
+        [req.params.id, cursor ?? null, limit + 1],
+      );
+      return toPage(rows.map(row), limit);
+    },
+  );
+};

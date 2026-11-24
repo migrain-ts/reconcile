@@ -1,0 +1,489 @@
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { describe, expect, it } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import type { Pool } from 'pg';
+import { defaultMix, generateDataset } from '@reconcile/bench';
+import { withTestDb } from '@reconcile/db/testing';
+import { presets } from '@reconcile/ingest';
+import { handlers, runWorker } from '@reconcile/worker';
+import { buildServer } from './server.js';
+import { csvCell } from './routes/reports.js';
+
+const silent = { info() {}, warn() {}, error() {} };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+type Fn = (app: FastifyInstance, pool: Pool, uploadDir: string) => Promise<void>;
+
+function withApp(fn: Fn, opts: { maxUploadBytes?: number } = {}): Promise<void> {
+  return withTestDb(async (pool) => {
+    const root = await mkdtemp(join(tmpdir(), 'api-test-'));
+    const uploadDir = join(root, 'uploads');
+    const app = buildServer({ pool, uploadDir, ...opts });
+    try {
+      await app.ready();
+      await fn(app, pool, uploadDir);
+    } finally {
+      await app.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}
+
+/** Runs the real worker (inline) until no job is queued or running. */
+async function drain(pool: Pool): Promise<void> {
+  const ac = new AbortController();
+  const p = runWorker({ pool, handlers, concurrency: 2, leaseSeconds: 30, maxAttempts: 1, pollMs: 10, signal: ac.signal, logger: silent });
+  for (let i = 0; i < 6000; i++) {
+    await sleep(20);
+    const { rows } = await pool.query(`SELECT count(*)::int AS n FROM jobs WHERE status IN ('queued', 'running')`);
+    if (rows[0].n === 0) break;
+  }
+  ac.abort();
+  await p;
+}
+
+function multipart(filename: string, content: Buffer | string) {
+  const boundary = '----reconcile-test-boundary';
+  const head = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: text/csv\r\n\r\n`;
+  const payload = Buffer.concat([Buffer.from(head), Buffer.from(content), Buffer.from(`\r\n--${boundary}--\r\n`)]);
+  return { payload, headers: { 'content-type': `multipart/form-data; boundary=${boundary}` } };
+}
+
+async function createProfile(app: FastifyInstance, name = 'fr'): Promise<string> {
+  const r = await app.inject({ method: 'POST', url: '/profiles', payload: { name, profile: presets.csvFr } });
+  expect(r.statusCode).toBe(201);
+  return r.json().id;
+}
+
+async function createCampaign(app: FastifyInstance, name = 'c'): Promise<string> {
+  const r = await app.inject({ method: 'POST', url: '/campaigns', payload: { name } });
+  expect(r.statusCode).toBe(201);
+  return r.json().id;
+}
+
+function upload(app: FastifyInstance, campaignId: string, side: string, profileId: string, filename: string, content: Buffer | string) {
+  const { payload, headers } = multipart(filename, content);
+  return app.inject({ method: 'POST', url: `/campaigns/${campaignId}/imports?side=${side}&profileId=${profileId}`, payload, headers });
+}
+
+/** Follows nextCursor until exhausted; returns every item. */
+async function walk(app: FastifyInstance, url: string, limit: number): Promise<{ id: string }[]> {
+  const all: { id: string }[] = [];
+  let cursor: string | null = null;
+  for (let i = 0; i < 10_000; i++) {
+    const sep = url.includes('?') ? '&' : '?';
+    const r: { statusCode: number; json: () => { items: { id: string }[]; nextCursor: string | null } } = await app.inject({ method: 'GET', url: `${url}${sep}limit=${limit}${cursor ? `&cursor=${cursor}` : ''}` });
+    expect(r.statusCode).toBe(200);
+    const body = r.json();
+    expect(body.items.length).toBeLessThanOrEqual(limit);
+    all.push(...body.items);
+    cursor = body.nextCursor;
+    if (!cursor) break;
+  }
+  return all;
+}
+
+/** Seeds n one-to-one auto matches (2n transactions) directly in SQL. */
+async function seedMatches(pool: Pool, campaignId: string, n: number): Promise<void> {
+  await pool.query(
+    `INSERT INTO transactions (campaign_id, side, external_id, amount_minor, currency, booked_on, bucket)
+     SELECT $1, s.side, s.side || '-' || g, g * 100 - 50, 'EUR', DATE '2025-01-01' + (g % 300), 0
+     FROM generate_series(1, $2::int) g CROSS JOIN (VALUES ('ledger'), ('bank')) s(side)`,
+    [campaignId, n],
+  );
+  await pool.query(
+    `WITH m AS (
+       INSERT INTO matches (campaign_id, pass, score, status, kind)
+       SELECT $1, 1, 1, 'auto', 'one_to_one' FROM generate_series(1, $2::int) RETURNING id)
+     SELECT count(*) FROM m`,
+    [campaignId, n],
+  );
+  await pool.query(
+    `INSERT INTO match_items (match_id, transaction_id, campaign_id, side)
+     SELECT m.id, t.id, $1, t.side
+     FROM (SELECT id, row_number() OVER (ORDER BY id) rn FROM matches WHERE campaign_id = $1) m
+     JOIN (SELECT id, side, row_number() OVER (PARTITION BY side ORDER BY id) rn FROM transactions WHERE campaign_id = $1) t
+       ON t.rn = m.rn`,
+    [campaignId],
+  );
+}
+
+describe('api end to end', () => {
+  it('profile -> campaign -> upload ledger+bank -> imports -> run -> report, listings, export, review, relaunch', () =>
+    withApp(async (app, pool, uploadDir) => {
+      const data = await mkdtemp(join(tmpdir(), 'api-data-'));
+      try {
+        const gen = await generateDataset({ seed: 7, total: 4000, mix: defaultMix }, data);
+        const profileId = await createProfile(app);
+        const c = await createCampaign(app, 'e2e');
+
+        const ledger = await readFile(gen.ledgerPath);
+        const up1 = await upload(app, c, 'ledger', profileId, 'ledger.csv', ledger);
+        expect(up1.statusCode).toBe(201);
+        expect(up1.json()).toMatchObject({ side: 'ledger', status: 'pending', originalName: 'ledger.csv' });
+        expect(up1.json().sha256).toMatch(/^[0-9a-f]{64}$/);
+        const up2 = await upload(app, c, 'bank', profileId, 'bank.csv', await readFile(gen.bankPath));
+        expect(up2.statusCode).toBe(201);
+
+        // Same file, same side again -> 409, and the temporary file is removed.
+        const before = await readdir(uploadDir);
+        const dup = await upload(app, c, 'ledger', profileId, 'again.csv', ledger);
+        expect(dup.statusCode).toBe(409);
+        expect(dup.json()).toMatchObject({ error: 'duplicate_import', importId: up1.json().id });
+        expect(await readdir(uploadDir)).toEqual(before);
+
+        // Running before the imports are processed -> 409.
+        expect((await app.inject({ method: 'POST', url: `/campaigns/${c}/runs` })).statusCode).toBe(409);
+
+        await drain(pool);
+        const imps = await app.inject({ method: 'GET', url: `/campaigns/${c}/imports` });
+        expect(imps.json().items.map((i: { status: string }) => i.status)).toEqual(['done', 'done']);
+
+        const run = await app.inject({ method: 'POST', url: `/campaigns/${c}/runs` });
+        expect(run.statusCode).toBe(201);
+        const runId: string = run.json().runId;
+        expect(runId).toMatch(/^\d+$/);
+        // Second start while active -> 409.
+        expect((await app.inject({ method: 'POST', url: `/campaigns/${c}/runs` })).statusCode).toBe(409);
+        await drain(pool);
+
+        const camp = await app.inject({ method: 'GET', url: `/campaigns/${c}` });
+        expect(camp.json()).toMatchObject({ id: c, status: 'completed', name: 'e2e' });
+        const rep = (await app.inject({ method: 'GET', url: `/campaigns/${c}/report` })).json();
+        expect(rep.imported).toBe(gen.ledgerRows + gen.bankRows);
+        expect(rep.matched).toBeGreaterThan(0);
+        expect(rep.matchRate).toBeGreaterThan(0.6);
+        expect(rep.matchRate).toBeLessThan(1);
+        expect(rep.anomalies.orphan_ledger).toBeGreaterThan(0);
+
+        // Keyset walks: every item exactly once, ids increasing, totals equal the DB counts.
+        const count = async (sql: string) => (await pool.query(sql, [c])).rows[0].n as number;
+        const txs = await walk(app, `/campaigns/${c}/transactions`, 333);
+        expect(txs.length).toBe(rep.imported);
+        expect(new Set(txs.map((t) => t.id)).size).toBe(txs.length);
+        expect(txs.map((t) => BigInt(t.id))).toEqual([...txs.map((t) => BigInt(t.id))].sort((a, b) => (a < b ? -1 : 1)));
+        const t0 = txs[0] as unknown as Record<string, unknown>;
+        expect(typeof t0.amountMinor).toBe('string');
+        const unmatched = await walk(app, `/campaigns/${c}/transactions?matched=false&side=bank`, 500);
+        expect(unmatched.length).toBe(
+          await count(`SELECT count(*)::int AS n FROM transactions t WHERE campaign_id = $1 AND side = 'bank' AND NOT EXISTS (
+            SELECT 1 FROM match_items mi JOIN matches m ON m.id = mi.match_id
+            WHERE mi.transaction_id = t.id AND mi.active AND m.status IN ('auto', 'validated'))`),
+        );
+        const matchedTx = await walk(app, `/campaigns/${c}/transactions?matched=true`, 500);
+        expect(matchedTx.length).toBe(rep.matched);
+        const matches = await walk(app, `/campaigns/${c}/matches`, 97);
+        expect(matches.length).toBe(await count('SELECT count(*)::int AS n FROM matches WHERE campaign_id = $1'));
+        expect(new Set(matches.map((m) => m.id)).size).toBe(matches.length);
+        const proposed = await walk(app, `/campaigns/${c}/matches?status=proposed`, 50);
+        expect(proposed.length).toBe(await count(`SELECT count(*)::int AS n FROM matches WHERE campaign_id = $1 AND status = 'proposed'`));
+        expect(proposed.length).toBeGreaterThan(2);
+        const anomalies = await walk(app, `/campaigns/${c}/anomalies`, 211);
+        expect(anomalies.length).toBe(await count('SELECT count(*)::int AS n FROM anomalies WHERE campaign_id = $1'));
+        const orphans = await walk(app, `/campaigns/${c}/anomalies?type=orphan_bank`, 500);
+        expect(orphans.length).toBe(rep.anomalies.orphan_bank);
+
+        // Export JSON: a valid array of every match with its items.
+        const ej = await app.inject({ method: 'GET', url: `/campaigns/${c}/export?format=json` });
+        expect(ej.statusCode).toBe(200);
+        expect(ej.headers['content-type']).toMatch(/application\/json/);
+        const exported = JSON.parse(ej.body);
+        expect(exported.length).toBe(matches.length);
+        expect(exported[0].items.length).toBeGreaterThanOrEqual(2);
+        expect(typeof exported[0].items[0].amountMinor).toBe('string');
+        const ec = await app.inject({ method: 'GET', url: `/campaigns/${c}/export?format=csv` });
+        expect(ec.headers['content-type']).toMatch(/text\/csv/);
+        expect(ec.body.trimEnd().split('\n').length).toBe(matches.length + 1);
+        expect(ec.body.split('\n')[0]).toBe(
+          'match_id,status,kind,pass,score,ledger_ids,bank_ids,ledger_external_ids,bank_external_ids,currency,ledger_amount_minor,bank_amount_minor',
+        );
+
+        // Review routes.
+        const [p1, p2] = proposed as { id: string }[];
+        const v = await app.inject({ method: 'POST', url: `/matches/${p1!.id}/validate` });
+        expect(v.statusCode).toBe(200);
+        expect(v.json()).toEqual({ id: p1!.id, status: 'validated' });
+        expect((await app.inject({ method: 'POST', url: `/matches/${p1!.id}/validate` })).statusCode).toBe(200);
+        expect((await app.inject({ method: 'POST', url: `/matches/${p2!.id}/reject` })).json()).toEqual({ id: p2!.id, status: 'rejected' });
+        const bad = await app.inject({ method: 'POST', url: `/matches/${p2!.id}/validate` });
+        expect(bad.statusCode).toBe(409);
+        expect(bad.json()).toMatchObject({ error: 'conflict', code: 'MATCH_REJECTED' });
+        expect((await app.inject({ method: 'POST', url: '/matches/999999999/validate' })).statusCode).toBe(404);
+        expect((await app.inject({ method: 'POST', url: '/matches/999999999/reject' })).statusCode).toBe(404);
+        const a0 = orphans[0]!.id;
+        const res = await app.inject({ method: 'POST', url: `/anomalies/${a0}/resolve`, payload: { resolution: 'dismissed', note: 'ok' } });
+        expect(res.statusCode).toBe(200);
+        expect(res.json()).toEqual({ id: a0, status: 'dismissed' });
+        const res2 = await app.inject({ method: 'POST', url: `/anomalies/${a0}/resolve`, payload: { resolution: 'accepted' } });
+        expect(res2.statusCode).toBe(409);
+        expect(res2.json().code).toBe('ANOMALY_ALREADY_RESOLVED');
+        expect((await app.inject({ method: 'POST', url: `/anomalies/${a0}/resolve`, payload: { resolution: 'maybe' } })).statusCode).toBe(400);
+        expect((await app.inject({ method: 'POST', url: '/anomalies/999999999/resolve', payload: { resolution: 'accepted' } })).statusCode).toBe(404);
+
+        // Relaunch: new run; a second relaunch while it is active -> 409.
+        const rl = await app.inject({ method: 'POST', url: `/campaigns/${c}/relaunch` });
+        expect(rl.statusCode).toBe(201);
+        expect(BigInt(rl.json().runId)).toBeGreaterThan(BigInt(runId));
+        expect((await app.inject({ method: 'POST', url: `/campaigns/${c}/relaunch` })).statusCode).toBe(409);
+        await drain(pool);
+        const after = (await app.inject({ method: 'GET', url: `/campaigns/${c}` })).json();
+        expect(after.status).toBe('completed');
+        const st = await pool.query('SELECT status FROM matches WHERE id = ANY($1::bigint[]) ORDER BY id', [[p1!.id, p2!.id]]);
+        expect(st.rows.map((r) => r.status)).toEqual(['validated', 'rejected']);
+      } finally {
+        await rm(data, { recursive: true, force: true });
+      }
+    }), 180_000);
+});
+
+describe('api validation and errors', () => {
+  it('limit > 500, non-numeric ids, bad enums -> 400; unknown ids -> 404; no stack in error bodies', () =>
+    withApp(async (app) => {
+      const c = await createCampaign(app);
+      for (const url of [
+        `/campaigns/${c}/transactions?limit=10000`,
+        `/campaigns/${c}/matches?limit=501`,
+        `/campaigns/${c}/anomalies?limit=0`,
+        `/campaigns/${c}/transactions?cursor=abc`,
+        `/campaigns/${c}/transactions?matched=maybe`,
+        `/campaigns/${c}/transactions?side=both`,
+        `/campaigns/${c}/matches?status=nope`,
+        `/campaigns/${c}/anomalies?type=nope`,
+        `/campaigns/${c}/export?format=xml`,
+        '/campaigns/abc',
+        '/campaigns/1e3/report',
+        '/campaigns/-1/matches',
+        '/campaigns/99999999999999999999',
+        '/runs/abc/progress',
+      ]) {
+        const r = await app.inject({ method: 'GET', url });
+        expect(r.statusCode, url).toBe(400);
+        expect(r.json().error, url).toBe('bad_request');
+        expect(r.body, url).not.toMatch(/at .*\.ts:\d+/);
+      }
+      expect((await app.inject({ method: 'POST', url: '/matches/x1/validate' })).statusCode).toBe(400);
+      expect((await app.inject({ method: 'POST', url: '/anomalies/1.5/resolve', payload: { resolution: 'accepted' } })).statusCode).toBe(400);
+      expect((await app.inject({ method: 'POST', url: '/campaigns', payload: { name: '' } })).statusCode).toBe(400);
+      const badRules = await app.inject({ method: 'POST', url: '/campaigns', payload: { name: 'x', ruleSet: { version: 2 } } });
+      expect(badRules.statusCode).toBe(400);
+      expect((await app.inject({ method: 'POST', url: '/profiles', payload: { name: 'p', profile: { format: 'xls' } } })).statusCode).toBe(400);
+
+      for (const url of ['/campaigns/999999', '/campaigns/999999/report', '/campaigns/999999/matches', '/campaigns/999999/anomalies', '/campaigns/999999/transactions', '/campaigns/999999/imports', '/campaigns/999999/export?format=csv', '/runs/999999/progress']) {
+        const r = await app.inject({ method: 'GET', url });
+        expect(r.statusCode, url).toBe(404);
+        expect(r.json().error, url).toBe('not_found');
+      }
+      expect((await app.inject({ method: 'POST', url: '/campaigns/999999/runs' })).statusCode).toBe(404);
+      expect((await app.inject({ method: 'POST', url: '/campaigns/999999/relaunch' })).statusCode).toBe(404);
+      // A draft campaign cannot be relaunched.
+      expect((await app.inject({ method: 'POST', url: `/campaigns/${c}/relaunch` })).statusCode).toBe(409);
+    }));
+
+  it('report of an empty campaign has matchRate 0; listings paginate campaigns and profiles', () =>
+    withApp(async (app) => {
+      const c = await createCampaign(app, 'empty');
+      const r = await app.inject({ method: 'GET', url: `/campaigns/${c}/report` });
+      expect(r.statusCode).toBe(200);
+      expect(r.json()).toMatchObject({ imported: 0, matched: 0, unmatched: 0, proposed: 0, matchRate: 0, durationMs: null });
+      for (let i = 0; i < 4; i++) await createCampaign(app, `c${i}`);
+      const all = await walk(app, '/campaigns', 2);
+      expect(all.length).toBe(5);
+      await createProfile(app, 'p1');
+      await createProfile(app, 'p2');
+      expect((await app.inject({ method: 'POST', url: '/profiles', payload: { name: 'p1', profile: presets.csvFr } })).statusCode).toBe(409);
+      const ps = await walk(app, '/profiles', 1);
+      expect(ps.map((p) => (p as unknown as { name: string }).name)).toEqual(['p1', 'p2']);
+      const empty = await app.inject({ method: 'GET', url: `/campaigns/${c}/matches` });
+      expect(empty.json()).toEqual({ items: [], nextCursor: null });
+    }));
+
+  it('an unexpected error -> 500 with a generic body (no message, stack or SQL)', async () => {
+    const pool = { query: async () => Promise.reject(new Error('syntax error near SELECT secret_column')) } as unknown as Pool;
+    const app = buildServer({ pool, uploadDir: tmpdir() });
+    try {
+      const r = await app.inject({ method: 'GET', url: '/campaigns/1/report' });
+      expect(r.statusCode).toBe(500);
+      expect(r.json()).toEqual({ error: 'internal_error', message: 'internal server error' });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('OpenAPI is served at /docs/json and lists the routes', () =>
+    withApp(async (app) => {
+      const r = await app.inject({ method: 'GET', url: '/docs/json' });
+      expect(r.statusCode).toBe(200);
+      const doc = r.json();
+      expect(doc.openapi).toMatch(/^3\./);
+      for (const p of ['/profiles', '/campaigns/{id}/imports', '/runs/{id}/progress', '/matches/{id}/validate', '/campaigns/{id}/export']) {
+        expect(Object.keys(doc.paths), p).toContain(p);
+      }
+      expect((await app.inject({ method: 'GET', url: '/docs' })).statusCode).toBeLessThan(400);
+    }));
+});
+
+describe('uploads', () => {
+  const csv = 'id;amount;currency;date;reference;counterparty;label\nL1;10,00;EUR;01.02.2025;R1;acme;x\n';
+
+  it('a hostile filename never reaches the path: the file is stored under uploadDir with a generated name', () =>
+    withApp(async (app, pool, uploadDir) => {
+      const p = await createProfile(app);
+      const c = await createCampaign(app);
+      const r = await upload(app, c, 'ledger', p, '../../etc/passwd', csv);
+      expect(r.statusCode).toBe(201);
+      // Defence in depth: the multipart parser already keeps only the base name; we never use it in a path anyway.
+      expect(r.json().originalName).toBe('passwd');
+      const { rows } = await pool.query('SELECT file_path, original_name FROM imports WHERE id = $1', [r.json().id]);
+      expect(dirname(rows[0].file_path)).toBe(uploadDir);
+      expect(rows[0].file_path).not.toContain('passwd');
+      expect(await readFile(rows[0].file_path, 'utf8')).toBe(csv);
+      expect(r.json()).not.toHaveProperty('filePath');
+      const job = await pool.query(`SELECT kind, params, run_id FROM jobs`);
+      expect(job.rows).toEqual([{ kind: 'import', params: { importId: r.json().id }, run_id: null }]);
+    }));
+
+  it('invalid side -> 400, unknown campaign -> 404, unknown profile -> 400, missing file -> 400; nothing is left on disk', () =>
+    withApp(async (app, _pool, uploadDir) => {
+      const p = await createProfile(app);
+      const c = await createCampaign(app);
+      expect((await upload(app, c, 'both', p, 'a.csv', csv)).statusCode).toBe(400);
+      expect((await upload(app, '999999', 'ledger', p, 'a.csv', csv)).statusCode).toBe(404);
+      expect((await upload(app, c, 'ledger', '999999', 'a.csv', csv)).statusCode).toBe(400);
+      const noFile = await app.inject({
+        method: 'POST',
+        url: `/campaigns/${c}/imports?side=ledger&profileId=${p}`,
+        payload: '------b--\r\n',
+        headers: { 'content-type': 'multipart/form-data; boundary=----b' },
+      });
+      expect(noFile.statusCode).toBe(400);
+      expect(await readdir(uploadDir).catch(() => [])).toEqual([]);
+    }));
+
+  it('a file over the size limit -> 413 and the partial file is removed', () =>
+    withApp(
+      async (app, pool, uploadDir) => {
+        const p = await createProfile(app);
+        const c = await createCampaign(app);
+        const r = await upload(app, c, 'ledger', p, 'big.csv', 'x'.repeat(10_000));
+        expect(r.statusCode).toBe(413);
+        expect(await readdir(uploadDir)).toEqual([]);
+        expect((await pool.query('SELECT count(*)::int AS n FROM imports')).rows[0].n).toBe(0);
+      },
+      { maxUploadBytes: 1000 },
+    ));
+});
+
+describe('runs progress (SSE)', () => {
+  async function readyCampaignWithRows(app: FastifyInstance, pool: Pool): Promise<string> {
+    const c = await createCampaign(app, 'sse');
+    await pool.query(
+      `INSERT INTO transactions (campaign_id, side, amount_minor, currency, booked_on, reference_norm, bucket)
+       VALUES ($1, 'ledger', 100, 'EUR', '2025-01-10', 'R', 0), ($1, 'bank', 100, 'EUR', '2025-01-10', 'R', 0),
+              ($1, 'ledger', 300, 'EUR', '2025-02-10', 'Q', 1)`,
+      [c],
+    );
+    await pool.query(`UPDATE campaigns SET status = 'ready' WHERE id = $1`, [c]);
+    return c;
+  }
+
+  it('emits progress events until the run is terminal, then closes the stream', () =>
+    withApp(async (app, pool) => {
+      const c = await readyCampaignWithRows(app, pool);
+      const runId: string = (await app.inject({ method: 'POST', url: `/campaigns/${c}/runs` })).json().runId;
+      await app.listen({ port: 0, host: '127.0.0.1' });
+      const { port } = app.server.address() as AddressInfo;
+      const res = await fetch(`http://127.0.0.1:${port}/runs/${runId}/progress`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toMatch(/^text\/event-stream/);
+      expect(res.headers.get('cache-control')).toMatch(/no-cache/);
+      expect(res.headers.get('x-accel-buffering')).toBe('no');
+      const reader = res.body!.getReader();
+      const dec = new TextDecoder();
+      let text = '';
+      let worker: Promise<void> | undefined;
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += dec.decode(value);
+        worker ??= drain(pool); // start the worker once the first event arrived
+      }
+      await worker;
+      const events = text
+        .split('\n\n')
+        .filter((b) => b.includes('data: '))
+        .map((b) => JSON.parse(b.slice(b.indexOf('data: ') + 6)));
+      expect(events.length).toBeGreaterThanOrEqual(2);
+      expect(events[0]).toMatchObject({ runId, status: 'running' });
+      expect(events[0].phases[0]).toMatchObject({ phase: 1, done: 0, failed: 0 });
+      const last = events.at(-1);
+      expect(last.status).toBe('completed');
+      for (const ph of last.phases) expect(ph.done + ph.failed).toBe(ph.total);
+    }), 60_000);
+
+  it('a client disconnect stops polling and leaks no pool client', () =>
+    withApp(async (app, pool) => {
+      const c = await readyCampaignWithRows(app, pool);
+      const runId: string = (await app.inject({ method: 'POST', url: `/campaigns/${c}/runs` })).json().runId;
+      await app.listen({ port: 0, host: '127.0.0.1' });
+      const { port } = app.server.address() as AddressInfo;
+      const ac = new AbortController();
+      const res = await fetch(`http://127.0.0.1:${port}/runs/${runId}/progress`, { signal: ac.signal });
+      const reader = res.body!.getReader();
+      await reader.read(); // first event
+      ac.abort();
+      await sleep(2500); // > 2 poll periods
+      expect(pool.waitingCount).toBe(0);
+      expect(pool.idleCount).toBe(pool.totalCount);
+    }), 30_000);
+});
+
+describe('export', () => {
+  it('csvCell quotes, escapes and neutralises formulas; plain numbers stay numbers', () => {
+    expect(csvCell('abc')).toBe('abc');
+    expect(csvCell('a,b')).toBe('"a,b"');
+    expect(csvCell('say "hi"')).toBe('"say ""hi"""');
+    expect(csvCell('l1\nl2')).toBe('"l1\nl2"');
+    expect(csvCell('=SUM(A1)')).toBe("'=SUM(A1)");
+    expect(csvCell('+1+1')).toBe("'+1+1");
+    expect(csvCell('-2+3')).toBe("'-2+3");
+    expect(csvCell('@cmd')).toBe("'@cmd");
+    expect(csvCell('=1,2')).toBe(`"'=1,2"`);
+    expect(csvCell('-1250')).toBe('-1250');
+    expect(csvCell('0.95')).toBe('0.95');
+    expect(csvCell('')).toBe('');
+  });
+
+  it('streams a 50k-match campaign as CSV with an RSS delta under 100 MB', () =>
+    withApp(async (app, pool) => {
+      const c = await createCampaign(app, 'big');
+      await seedMatches(pool, c, 50_000);
+      await pool.query(`UPDATE transactions SET external_id = '=HYPERLINK("x")' WHERE campaign_id = $1 AND external_id = 'ledger-1'`, [c]);
+      await app.listen({ port: 0, host: '127.0.0.1' });
+      const { port } = app.server.address() as AddressInfo;
+      global.gc?.();
+      const rss0 = process.memoryUsage().rss;
+      let peak = rss0;
+      const res = await fetch(`http://127.0.0.1:${port}/campaigns/${c}/export?format=csv`);
+      expect(res.status).toBe(200);
+      const reader = res.body!.getReader();
+      const dec = new TextDecoder();
+      let lines = 0;
+      let first = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const s = dec.decode(value, { stream: true });
+        if (first.length < 2000) first += s;
+        for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) === 10) lines++;
+        peak = Math.max(peak, process.memoryUsage().rss);
+      }
+      const delta = (peak - rss0) / 1024 / 1024;
+      console.log(`export csv 50k matches: RSS delta ${delta.toFixed(1)} MB`);
+      expect(lines).toBe(50_001);
+      expect(first.split('\n')[1]).toMatch(/^1,auto,one_to_one,1,1,\d+,\d+,"'=HYPERLINK\(""x""\)",bank-1,EUR,50,50$/);
+      expect(delta).toBeLessThan(100);
+    }), 120_000);
+});
