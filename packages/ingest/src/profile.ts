@@ -1,6 +1,9 @@
 import { z } from 'zod';
 
-export const sourceProfileSchema = z.object({
+const csvDefault = { delimiter: ',', hasHeader: true, encoding: 'utf-8' as const };
+
+export const sourceProfileSchema = z
+  .object({
   name: z.string().min(1),
   format: z.enum(['csv', 'json', 'ndjson']),
   csv: z
@@ -24,6 +27,7 @@ export const sourceProfileSchema = z.object({
   decimalSeparator: z.enum(['.', ',']),
   thousandSeparator: z.string().optional(),
   signConvention: z.enum(['as-is', 'invert']),
-});
+  })
+  .transform((p) => (p.format === 'csv' && !p.csv ? { ...p, csv: csvDefault } : p));
 
 export type SourceProfile = z.infer<typeof sourceProfileSchema>;

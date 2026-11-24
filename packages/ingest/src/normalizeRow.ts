@@ -10,6 +10,8 @@ import {
 } from '@reconcile/core';
 import type { SourceProfile } from './profile.js';
 
+const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
 export type NormalizeResult = { ok: true; tx: NormalizedTx } | { ok: false; error: string };
 
 export function normalizeRow(
@@ -26,17 +28,27 @@ export function normalizeRow(
     if (!currency) return { ok: false, error: 'missing currency' };
 
     const rawAmount = get(col.amount);
-    if (!rawAmount) return { ok: false, error: 'missing amount' };
-    let amountMinor = parseAmount(
-      rawAmount,
-      { decimalSeparator: profile.decimalSeparator, thousandSeparator: profile.thousandSeparator },
-      currency,
-    );
+    if (!rawAmount) return { ok: false, error: `missing amount (column "${col.amount}")` };
+    let amountMinor: bigint;
+    try {
+      amountMinor = parseAmount(
+        rawAmount,
+        { decimalSeparator: profile.decimalSeparator, thousandSeparator: profile.thousandSeparator },
+        currency,
+      );
+    } catch (e) {
+      return { ok: false, error: `invalid amount "${rawAmount}": ${reason(e)}` };
+    }
     if (profile.signConvention === 'invert') amountMinor = -amountMinor;
 
     const rawDate = get(col.bookedOn);
-    if (!rawDate) return { ok: false, error: 'missing date' };
-    const bookedOn = parseDate(rawDate, profile.dateFormat);
+    if (!rawDate) return { ok: false, error: `missing date (column "${col.bookedOn}")` };
+    let bookedOn: string;
+    try {
+      bookedOn = parseDate(rawDate, profile.dateFormat);
+    } catch (e) {
+      return { ok: false, error: `invalid date "${rawDate}": ${reason(e)}` };
+    }
 
     const partial = {
       side,

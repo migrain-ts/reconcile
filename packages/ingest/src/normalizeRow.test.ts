@@ -70,6 +70,26 @@ describe('normalizeRow', () => {
   });
 });
 
+describe('normalizeRow messages / schema defaults', () => {
+  it('names mapped column and wraps parse failures', () => {
+    const p = { ...fr, columns: { ...fr.columns, amount: 'montant' } };
+    expect(normalizeRow({ currency: 'EUR', date: '01.01.2026' }, p, 'bank')).toEqual({
+      ok: false,
+      error: 'missing amount (column "montant")',
+    });
+    const a = normalizeRow({ ...base, amount: 'abc' }, fr, 'bank');
+    expect(!a.ok && a.error).toMatch(/^invalid amount "abc": /);
+    const d = normalizeRow({ ...base, date: '2025-12-31' }, fr, 'bank');
+    expect(!d.ok && d.error).toMatch(/^invalid date "2025-12-31": /);
+  });
+
+  it('csv config defaults for format csv', () => {
+    const { csv: _c, ...noCsv } = presets.csvFr;
+    expect(sourceProfileSchema.parse(noCsv).csv).toEqual({ delimiter: ',', hasHeader: true, encoding: 'utf-8' });
+    expect(sourceProfileSchema.parse({ ...noCsv, format: 'ndjson' }).csv).toBeUndefined();
+  });
+});
+
 describe('sourceProfileSchema', () => {
   it('accepts presets and rejects missing amount/bookedOn', () => {
     for (const p of Object.values(presets)) expect(sourceProfileSchema.safeParse(p).success).toBe(true);

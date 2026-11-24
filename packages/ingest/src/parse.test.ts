@@ -89,6 +89,57 @@ describe('parseRecords json / ndjson', () => {
     expect(await collect(fx('records.ndjson'), presets.ndjson)).toEqual(expected);
   });
 
+  it('destroys the input on early exit', async () => {
+    const s = fx('bom-crlf.csv');
+    let n = 0;
+    for await (const _ of parseRecords(s, presets.csvFr)) if (++n === 2) break;
+    expect(s.destroyed).toBe(true);
+    const j = fx('records.json');
+    for await (const _ of parseRecords(j, jsonProfile)) break;
+    expect(j.destroyed).toBe(true);
+    const nd = fx('records.ndjson');
+    for await (const _ of parseRecords(nd, presets.ndjson)) break;
+    expect(nd.destroyed).toBe(true);
+  });
+
+  it('unrecoverable CSV error: earlier rows yielded, error thrown, stream destroyed', async () => {
+    const s = fx('unterminated.csv');
+    const got: ParsedRow[] = [];
+    await expect(
+      (async () => {
+        for await (const r of parseRecords(s, presets.csvFr)) got.push(r);
+      })(),
+    ).rejects.toThrow();
+    expect(got.length).toBeGreaterThanOrEqual(1);
+    expect(got[0]).toMatchObject({ rowNumber: 1 });
+    expect(s.destroyed).toBe(true);
+  });
+
+  it('error entries carry raw (csv and ndjson)', async () => {
+    const csv = await collect(fx('bad-row.csv'), presets.csvFr);
+    expect(csv[1]).toMatchObject({ rowNumber: 2, raw: '2;2,00;EUR' });
+    const nd = await collect(fx('bad-line.ndjson'), presets.ndjson);
+    expect(nd[1]).toMatchObject({ rowNumber: 2, raw: '{not json' });
+  });
+
+  it('all-bad 200k-row file: every error yielded in order, memory flat', async () => {
+    const total = 200_000;
+    async function* gen() {
+      yield 'a;b;c\n';
+      for (let i = 1; i <= total; i++) yield `${i};${'y'.repeat(60)}\n`;
+    }
+    const before = process.memoryUsage().rss;
+    let n = 0;
+    let peak = 0;
+    for await (const r of parseRecords(Readable.from(gen()), presets.csvFr)) {
+      n++;
+      if (!('error' in r) || r.rowNumber !== n) throw new Error(`bad entry at ${n}`);
+      if (n % 10_000 === 0) peak = Math.max(peak, process.memoryUsage().rss);
+    }
+    expect(n).toBe(total);
+    expect(peak - before).toBeLessThan(100 * 1024 * 1024);
+  }, 60_000);
+
   it('ndjson bad line yields an error entry and continues', async () => {
     const rows = await collect(fx('bad-line.ndjson'), presets.ndjson);
     expect(rows).toHaveLength(3);
