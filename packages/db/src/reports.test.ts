@@ -103,6 +103,24 @@ describe('getReport', () => {
       expect(r.durationMs).toBe(1500);
     }));
 
+  it('R27: resolved anomalies of any run are counted once, open ones only from the latest finished run', () =>
+    withTestDb(async (pool) => {
+      const { id } = await createCampaign(pool, { name: 'resolved' });
+      const old = await run(pool, id, 'completed', 9000);
+      const latest = await run(pool, id, 'completed', 1500);
+      const current = await run(pool, id, 'running', null);
+      await anomaly(pool, id, old, 'duplicate'); // open, old run: not counted
+      await anomaly(pool, id, old, 'amount_diff');
+      await anomaly(pool, id, old, 'orphan_ledger');
+      await anomaly(pool, id, current, 'ambiguous');
+      await pool.query(`UPDATE anomalies SET status = 'dismissed' WHERE type IN ('amount_diff', 'ambiguous')`);
+      await pool.query(`UPDATE anomalies SET status = 'accepted' WHERE type = 'orphan_ledger'`);
+      await anomaly(pool, id, latest, 'orphan_ledger');
+      await anomaly(pool, id, latest, 'orphan_bank');
+      const r = await getReport(pool, id);
+      expect(r.anomalies).toEqual({ ...zeroAnomalies, amount_diff: 1, ambiguous: 1, orphan_ledger: 2, orphan_bank: 1 });
+    }));
+
   it('unknown campaign -> CampaignNotFoundError', () =>
     withTestDb(async (pool) => {
       await expect(getReport(pool, '999999')).rejects.toBeInstanceOf(CampaignNotFoundError);

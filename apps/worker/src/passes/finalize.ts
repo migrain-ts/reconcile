@@ -119,8 +119,8 @@ ON CONFLICT (run_id) DO UPDATE SET imported = EXCLUDED.imported, matched = EXCLU
 
 /**
  * Job `finalize` (phase 6, params `{}`). One job transaction (inJobTransaction: planner guard,
- * per-job advisory lock): delete this job's own anomalies except `ambiguous` (pass 3 owns those,
- * finalize never touches them), build the residue, insert orphan / currency_diff / duplicate /
+ * per-job advisory lock): delete this job's own OPEN anomalies except `ambiguous` (pass 3 owns those,
+ * finalize never touches them; R27: resolved ones survive a replay), build the residue, insert orphan / currency_diff / duplicate /
  * amount_diff / date_gap anomalies, upsert run_stats. Set-based SQL only, nothing streamed to Node.
  * R26: none of these is inserted when the campaign already has a resolved anomaly of the same type
  * and transaction_ids (notResolvedAnomaly, sql.ts).
@@ -144,7 +144,7 @@ export async function runFinalize({ pool, logger }: JobContext, job: Job): Promi
     return out;
   };
   const stats = await inJobTransaction(pool, job.id, async (c) => {
-    await c.query(`DELETE FROM anomalies WHERE job_id = $1 AND type <> 'ambiguous'`, [job.id]);
+    await c.query(`DELETE FROM anomalies WHERE job_id = $1 AND type <> 'ambiguous' AND status = 'open'`, [job.id]);
     await timed('residue', () => c.query(RESIDUE_SQL, [job.campaignId]));
     // The guard only matters for the match_items anti-join above; the statements below read the
     // residue temp table (no index) or join whole sets, where hash joins / seq scans are right.

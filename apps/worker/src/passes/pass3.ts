@@ -188,7 +188,7 @@ export interface Pass3Result {
 /**
  * Job `pass3`, params `{ month }`. One job transaction (inJobTransaction: planner guard, per-job
  * advisory lock): delete this job's previous auto/proposed matches (validated/rejected ones are
- * kept) and all its anomalies, then stream the month's ledger residue by cursor.
+ * kept) and its open anomalies (R27: resolved ones survive a replay), then stream the month's ledger residue by cursor.
  *
  * Blocks are data-defined, never by the fetch size (`opts.page`, test hook): one step = the core
  * ledgers of one (currency, day) d, in cursor order. Competitors = the other unmatched, unblocked
@@ -230,7 +230,7 @@ export async function runPass3(
 
   await inJobTransaction(pool, job.id, async (c: PoolClient) => {
     await c.query(`DELETE FROM matches WHERE job_id = $1 AND status IN ('auto', 'proposed')`, [job.id]);
-    await c.query(`DELETE FROM anomalies WHERE job_id = $1`, [job.id]);
+    await c.query(`DELETE FROM anomalies WHERE job_id = $1 AND status = 'open'`, [job.id]); // R27
     await c.query(`DECLARE pass3_ledger NO SCROLL CURSOR FOR ${LEDGER_CURSOR_SQL}`, [job.campaignId, month]);
     // R25: pairs a human rejected are never scored nor grouped (tiny set, read once per job).
     const rj = await c.query(REJECTED_PAIRS_SQL, [job.campaignId]);

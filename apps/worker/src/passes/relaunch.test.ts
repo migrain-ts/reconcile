@@ -1,10 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import type { Pool } from 'pg';
 import { defaultRuleSet } from '@reconcile/core';
-import { createCampaign, rejectMatch, relaunchCampaign, resolveAnomaly, startRun, validateMatch, type Job } from '@reconcile/db';
+import {
+  createCampaign,
+  getReport,
+  rejectMatch,
+  relaunchCampaign,
+  resolveAnomaly,
+  startRun,
+  validateMatch,
+  type Job,
+} from '@reconcile/db';
 import { withTestDb } from '@reconcile/db/testing';
 import { handlers } from '../handlers/index.js';
 import { runWorker } from '../runtime.js';
+import { runFinalize } from './finalize.js';
 import { runPass1 } from './pass1.js';
 import { runPass2 } from './pass2.js';
 import { runPass3 } from './pass3.js';
@@ -153,8 +163,76 @@ describe('review then relaunch through the real handlers', () => {
       const stale = await pool.query(`SELECT count(*)::int AS n FROM anomalies WHERE run_id = $1 AND status = 'open'`, [run1]);
       expect(stale.rows[0].n).toBe(0);
 
+      // R27: the report counts the resolved anomalies kept from run 1 exactly once, plus run 2's open ones.
+      // Run 2 residue: ledgers A, G, AMB x2 (+ OL, accepted, not re-created); banks A, G x2, AMB, OB.
+      // F is proposed (no date_gap: only auto|validated); T's amount_diff and AMB's ambiguous are the dismissed ones.
+      expect((await getReport(pool, c)).anomalies).toEqual({
+        orphan_ledger: 5,
+        orphan_bank: 5,
+        duplicate: 0,
+        amount_diff: 1,
+        currency_diff: 0,
+        date_gap: 0,
+        ambiguous: 1,
+      });
+
       expect(await duplicatedActiveItems(pool)).toEqual([]);
     }), 60_000);
+});
+
+describe('R27: a job replay keeps human-resolved anomalies', () => {
+  async function setup(pool: Pool): Promise<{ c: string; run: string }> {
+    const { id: c } = await createCampaign(pool, { name: 'r27' });
+    const r = await pool.query(
+      `INSERT INTO campaign_runs (campaign_id, status, rule_snapshot, started_at) VALUES ($1, 'running', $2, now()) RETURNING id`,
+      [c, JSON.stringify(defaultRuleSet)],
+    );
+    return { c, run: r.rows[0].id };
+  }
+  const job = (kind: Job['kind'], c: string, run: string, params: unknown): Job => ({
+    id: '77',
+    runId: run,
+    campaignId: c,
+    kind,
+    phase: 6,
+    params,
+    attempts: 1,
+  });
+  const all = async (pool: Pool) =>
+    (await pool.query(`SELECT id, type, status, note, transaction_ids FROM anomalies ORDER BY id`)).rows;
+
+  it('finalize replay: the resolved orphan survives (same row, status, note), not re-created, count identical', () =>
+    withTestDb(async (pool) => {
+      const { c, run } = await setup(pool);
+      const l = await tx(pool, c, { side: 'ledger', amount: 1_000, cp: 'x' });
+      await tx(pool, c, { side: 'bank', amount: 99_000, cp: 'y' });
+      await runFinalize(ctx(pool), job('finalize', c, run, {}));
+      const [orphan] = await anomaliesOf(pool, 'orphan_ledger', [l]);
+      await resolveAnomaly(pool, orphan.id, 'dismissed', 'connu');
+      const before = await all(pool);
+      await runFinalize(ctx(pool), job('finalize', c, run, {}));
+      const after = await all(pool);
+      expect(after).toHaveLength(before.length);
+      expect(after.find((a) => a.id === orphan.id)).toMatchObject({ status: 'dismissed', note: 'connu' });
+      expect(await anomaliesOf(pool, 'orphan_ledger', [l])).toEqual([{ id: orphan.id, status: 'dismissed', run_id: run }]);
+    }));
+
+  it('pass 3 replay: the dismissed ambiguous anomaly survives, not re-created, count identical', () =>
+    withTestDb(async (pool) => {
+      const { c, run } = await setup(pool);
+      const ids = [
+        await tx(pool, c, { side: 'ledger', amount: 90_000, cp: 'amb' }),
+        await tx(pool, c, { side: 'ledger', amount: 90_000, cp: 'amb' }),
+        await tx(pool, c, { side: 'bank', amount: 90_000, cp: 'amb' }),
+      ];
+      const month = { month: '2025-02-01' };
+      expect(await runPass3(ctx(pool), job('pass3', c, run, month))).toMatchObject({ ambiguous: 1 });
+      const [amb] = await anomaliesOf(pool, 'ambiguous', ids);
+      await resolveAnomaly(pool, amb.id, 'dismissed');
+      const before = await all(pool);
+      await runPass3(ctx(pool), job('pass3', c, run, month));
+      expect(await all(pool)).toEqual(before);
+    }));
 });
 
 describe('R25 in each pass on its own', () => {
