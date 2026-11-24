@@ -1,0 +1,6 @@
+node_modules/
+.superpowers/
+.worktrees/
+dist/
+*.log
+.env
