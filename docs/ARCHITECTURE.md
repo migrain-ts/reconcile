@@ -68,6 +68,12 @@ Postgres-backed queue on the `jobs` table. API: `enqueue` (one INSERT, Pool or P
 
 ## apps/worker
 
+Runtime (`src/runtime.ts`): `runWorker({ pool, handlers, concurrency, leaseSeconds, maxAttempts, pollMs, signal })` starts one async loop per slot (0..concurrency-1), each with a unique `workerId` `<pid>-<slot>`. A slot loop: `claimNext` -> run the handler registered for `job.kind` -> `complete`; a throwing handler -> `fail` (requeue until `maxAttempts`, then failed); a kind with no handler -> `fail` with `no handler for kind <kind>`. When no job is claimable the slot sleeps `pollMs` (abortable); a claim error is logged on one line and retried after `pollMs`.
+- Heartbeat: while a handler runs, `heartbeat` fires every `leaseSeconds/3` seconds (timer cleared in a `finally`). If it returns false (lease lost) a warning is logged; the handler still finishes and `complete`/`fail` are then no-ops.
+- Graceful shutdown: on `signal` abort no new job is claimed, in-flight handlers are awaited, and `runWorker` resolves once every slot has ended. `main.ts` wires SIGTERM/SIGINT to the AbortController.
+- Handlers receive `JobContext { pool, logger, workerId }` (`Logger` = `info/warn/error(obj, msg?)`, console default; pino plugs in later). The registry is the `handlers` object in `src/handlers/index.ts` (also exported from the package index); tasks register job kinds there.
+- Config env vars (`main.ts`): `DATABASE_URL`, `WORKER_CONCURRENCY` (2), `WORKER_LEASE_SECONDS` (60), `WORKER_MAX_ATTEMPTS` (3), `WORKER_POLL_MS` (500). Start: `pnpm --filter @reconcile/worker start` (`tsx src/main.ts`, since workspace packages are consumed as TypeScript source).
+
 ## apps/web
 
 ## Infrastructure (Docker Compose)
