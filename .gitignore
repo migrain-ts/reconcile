@@ -4,3 +4,5 @@ node_modules/
 dist/
 *.log
 .env
+pnpm-debug.log*
+.DS_Store
