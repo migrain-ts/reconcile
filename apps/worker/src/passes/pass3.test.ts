@@ -100,7 +100,7 @@ describe('runPass3', () => {
         auto: 1,
         proposed: 1,
         ambiguous: 0,
-        oversizedBlocks: 0,
+        oversizedBlocks: 0, oversizedGroups: 0,
       });
       expect(await matches(pool)).toEqual([
         { pass: 3, status: 'auto', kind: 'one_to_one', job_id: '4000', run_id: runId, l: [l], b: [b] },
@@ -121,7 +121,7 @@ describe('runPass3', () => {
         auto: 0,
         proposed: 0,
         ambiguous: 0,
-        oversizedBlocks: 0,
+        oversizedBlocks: 0, oversizedGroups: 0,
       });
       expect(await matches(pool)).toEqual([]);
     }));
@@ -136,7 +136,7 @@ describe('runPass3', () => {
         auto: 0,
         proposed: 0,
         ambiguous: 1,
-        oversizedBlocks: 0,
+        oversizedBlocks: 0, oversizedGroups: 0,
       });
       expect(await matches(pool)).toEqual([]);
       const a = await anomalies(pool);
@@ -155,7 +155,7 @@ describe('runPass3', () => {
         auto: 0,
         proposed: 0,
         ambiguous: 0,
-        oversizedBlocks: 1,
+        oversizedBlocks: 1, oversizedGroups: 0,
       });
       expect(await matches(pool)).toEqual([]);
       const a = await anomalies(pool);
@@ -178,7 +178,7 @@ describe('runPass3', () => {
         auto: 0,
         proposed: 2,
         ambiguous: 0,
-        oversizedBlocks: 0,
+        oversizedBlocks: 0, oversizedGroups: 0,
       });
       expect(await matches(pool)).toEqual([
         { pass: 3, status: 'proposed', kind: 'many_to_one', job_id: '4000', run_id: runId, l: ls, b: [b] },
@@ -198,12 +198,95 @@ describe('runPass3', () => {
         auto: 0,
         proposed: 0,
         ambiguous: 1,
-        oversizedBlocks: 0,
+        oversizedBlocks: 0, oversizedGroups: 0,
       });
       expect(await matches(pool)).toEqual([]);
       const a = await anomalies(pool);
       expect(a).toMatchObject([{ type: 'ambiguous', transaction_ids: [...ls, b] }]);
       expect(a[0].details).toEqual({ reason: 'ambiguous_group', target: b, groups: [[ls[0], ls[1], ls[2]], [ls[0], ls[3]]] });
+    }));
+
+  it('more than 20 eligible group members -> oversizedGroups + oversized_group anomaly, no match', () =>
+    withTestDb(async (pool) => {
+      const { campaignId, runId } = await setupRun(pool);
+      const ls = [];
+      for (let i = 0; i < 21; i++) ls.push(await tx(pool, campaignId, { side: 'ledger', amount: 100 + i, cp: 'acme' }));
+      const b = await tx(pool, campaignId, { side: 'bank', amount: 100_000, cp: 'acme' });
+      expect(await runPass3(ctx(pool), job(runId, campaignId, FEB))).toEqual({
+        auto: 0,
+        proposed: 0,
+        ambiguous: 0,
+        oversizedBlocks: 0,
+        oversizedGroups: 1,
+      });
+      expect(await matches(pool)).toEqual([]);
+      const a = await anomalies(pool);
+      expect(a).toMatchObject([{ type: 'ambiguous', job_id: '4000', transaction_ids: [b] }]);
+      expect(a[0].details).toEqual({ reason: 'oversized_group', target: b, maxPool: 20 });
+      expect(ls).toHaveLength(21);
+    }));
+
+  it('seam: two ledgers on adjacent days compete for one bank across fetch pages -> ambiguous, whatever the page', () =>
+    withTestDb(async (pool) => {
+      const { campaignId, runId } = await setupRun(pool);
+      const l1 = await tx(pool, campaignId, { side: 'ledger', ref: 'S1', date: '2025-02-10' });
+      const l2 = await tx(pool, campaignId, { side: 'ledger', ref: 'S1', date: '2025-02-11' });
+      const b = await tx(pool, campaignId, { side: 'bank', ref: 'S1', date: '2025-02-11' });
+      for (const page of [1, 2, 1000]) {
+        expect(await runPass3(ctx(pool), job(runId, campaignId, FEB), { page })).toMatchObject({
+          auto: 0,
+          proposed: 0,
+          ambiguous: 1,
+        });
+        expect(await matches(pool)).toEqual([]);
+        const a = await anomalies(pool);
+        expect(a).toMatchObject([{ transaction_ids: [l1, l2, b] }]);
+        expect(a[0].details.reason).toBe('ambiguous_pair');
+      }
+    }));
+
+  it('results are identical for page sizes 1, 3, 50 and 1000 (blocks never depend on the fetch size)', () =>
+    withTestDb(async (pool) => {
+      const { campaignId, runId } = await setupRun(pool);
+      // Dense collisions: few amounts, few counterparties, a few references, dates over February.
+      for (const side of ['ledger', 'bank']) {
+        await pool.query(
+          `INSERT INTO transactions (campaign_id, side, amount_minor, currency, booked_on, reference_norm,
+                                     counterparty_norm, label_norm, bucket)
+           SELECT $1, $2, 1000 + 7 * (abs(hashint8extended(g, CASE WHEN $2 = 'ledger' THEN 1 ELSE 2 END)) % 40),
+                  CASE WHEN g % 6 = 0 THEN 'USD' ELSE 'EUR' END,
+                  DATE '2025-02-01' + (abs(hashint8extended(g, CASE WHEN $2 = 'ledger' THEN 3 ELSE 4 END)) % 28)::int,
+                  CASE WHEN g % 4 = 0 THEN 'R' || (g % 30) ELSE '' END,
+                  'cp ' || (g % 9), 'vir sepa cp ' || (g % 9) || ' ' || (g % 13), 0
+           FROM generate_series(1, 300) g`,
+          [campaignId, side],
+        );
+      }
+      const snap = async () =>
+        JSON.stringify({
+          m: (
+            await pool.query(
+              `SELECT m.status, m.kind, m.score,
+                      array_agg(mi.transaction_id ORDER BY mi.transaction_id) FILTER (WHERE mi.side = 'ledger') AS l,
+                      array_agg(mi.transaction_id ORDER BY mi.transaction_id) FILTER (WHERE mi.side = 'bank') AS b
+               FROM matches m JOIN match_items mi ON mi.match_id = m.id GROUP BY m.id ORDER BY 4, 5`,
+            )
+          ).rows,
+          a: (await pool.query(`SELECT transaction_ids, details FROM anomalies ORDER BY transaction_ids, details::text`)).rows,
+        });
+      const results = [];
+      const snaps = [];
+      for (const page of [1000, 1, 3, 50]) {
+        results.push(await runPass3(ctx(pool), job(runId, campaignId, FEB), { page }));
+        snaps.push(await snap());
+      }
+      console.log('PAGE-independence', JSON.stringify(results[0]));
+      expect(results[0]!.proposed + results[0]!.auto).toBeGreaterThan(20);
+      expect(results[0]!.ambiguous).toBeGreaterThan(5);
+      for (let i = 1; i < 4; i++) {
+        expect(results[i]).toEqual(results[0]);
+        expect(snaps[i]).toBe(snaps[0]);
+      }
     }));
 
   it('re-running the job (directly and via the handler) yields identical matches and anomalies; validated kept', () =>
@@ -236,7 +319,7 @@ describe('runPass3', () => {
         a: await anomalies(pool),
       });
       const first = await runPass3(ctx(pool), job(runId, campaignId, FEB));
-      expect(first).toEqual({ auto: 0, proposed: 4, ambiguous: 1, oversizedBlocks: 0 });
+      expect(first).toEqual({ auto: 0, proposed: 4, ambiguous: 1, oversizedBlocks: 0, oversizedGroups: 0 });
       const s1 = await snap();
       expect(s1.m).toHaveLength(10);
       expect(s1.a).toHaveLength(1);
@@ -366,7 +449,7 @@ describe('runPass3 at scale', () => {
       expect(deltaMb).toBeLessThan(200);
     }), 300_000);
 
-  it('generated 20k dataset after passes 1 and 2: auto precision >= 99%, ambiguous units never auto', () =>
+  it('generated 20k dataset after passes 1 and 2: precision >= 99%, recall floors, ambiguous units flagged and never matched', () =>
     withTestDb(async (pool) => {
       const dir = await mkdtemp(join(tmpdir(), 'pass3-truth-'));
       try {
@@ -424,16 +507,22 @@ describe('runPass3 at scale', () => {
           }),
         );
 
-        const auto = rows.filter((r) => r.status === 'auto');
-        const autoOk = auto.filter((r) => truthCat.has(key(r.l, r.b))).length;
-        expect(autoOk).toBeGreaterThanOrEqual(Math.ceil(auto.length * 0.99));
-        expect(auto.filter(onAmbiguous)).toEqual([]);
-        // Precision of every pass-3 match (auto + proposed) against the truth.
+        // Precision over every pass-3 match (auto + proposed).
         const ok = rows.filter((r) => truthCat.has(key(r.l, r.b))).length;
         expect(ok).toBeGreaterThanOrEqual(Math.ceil(rows.length * 0.99));
-        // Every fuzzyLabel / oneToMany unit found is counted in stats; most must be found (recall floor).
-        expect((stats.fuzzyLabel?.proposed ?? 0) + (stats.fuzzyLabel?.auto ?? 0)).toBeGreaterThan(units('fuzzyLabel') * 0.5);
-        expect(stats.oneToMany?.proposed ?? 0).toBeGreaterThan(units('oneToMany') * 0.8);
+        // Ambiguous units: never matched, each one reported by an anomaly on its bank.
+        expect(rows.filter(onAmbiguous)).toEqual([]);
+        const flagged = await pool.query(
+          `SELECT count(DISTINCT t.external_id)::int AS n FROM anomalies a
+           JOIN transactions t ON t.id = ANY (a.transaction_ids) AND t.side = 'bank'
+           WHERE t.external_id = ANY ($1::text[])`,
+          [[...ambiguousBanks]],
+        );
+        expect(flagged.rows[0].n).toBe(units('ambiguous'));
+        // Recall floors (measured: fuzzyLabel 91%, oneToMany 100%).
+        const found = (cat: string) => (stats[cat]?.proposed ?? 0) + (stats[cat]?.auto ?? 0);
+        expect(found('fuzzyLabel')).toBeGreaterThanOrEqual(Math.ceil(units('fuzzyLabel') * 0.85));
+        expect(found('oneToMany')).toBeGreaterThanOrEqual(Math.ceil(units('oneToMany') * 0.95));
       } finally {
         await rm(dir, { recursive: true, force: true });
       }

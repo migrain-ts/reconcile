@@ -2,7 +2,7 @@ import { parseRuleSet, scoreCandidate, type NormalizedTx, type RuleSet, type Sid
 import type { Job } from '@reconcile/db';
 import type { PoolClient } from 'pg';
 import type { JobContext } from '../runtime.js';
-import { assignBlock, cmpId, searchGroups } from './assign.js';
+import { assignBlock, cmpId, GROUP_POOL_MAX, searchGroups } from './assign.js';
 import { inJobTransaction } from './sql.js';
 
 /**
@@ -53,7 +53,7 @@ INSERT INTO anomalies (campaign_id, run_id, job_id, type, transaction_ids, detai
 SELECT $1, $2, $3, 'ambiguous', ARRAY(SELECT jsonb_array_elements_text(a->'ids')::bigint), a->'details'
 FROM unnest($4::jsonb[]) WITH ORDINALITY AS u(a, ord) ORDER BY ord`;
 
-/** Ledger rows fetched per cursor round trip; a block is extended to the end of its last day. */
+/** Ledger rows fetched per cursor round trip (transport only: steps are data-defined days). */
 const PAGE = 1000;
 /** Fixed score of an exact-sum group match (1:N / N:1), as pass 2's 0.9 (R8): proposed by default. */
 export const GROUP_SCORE = 0.9;
@@ -69,6 +69,8 @@ interface Row extends NormalizedTx {
   day: number;
   used?: boolean;
   blocked?: boolean;
+  /** Group search overflowed once: never group-searched again (no repeated anomaly). */
+  noGroup?: boolean;
 }
 interface DbRow {
   id: string;
@@ -168,24 +170,45 @@ function monthOf(job: Job): string {
   return month;
 }
 
+const byAmountThenId = (a: Row, b: Row): number =>
+  a.amountMinor < b.amountMinor ? -1 : a.amountMinor > b.amountMinor ? 1 : cmpId(a.id, b.id);
+
+export interface Pass3Result {
+  auto: number;
+  proposed: number;
+  ambiguous: number;
+  oversizedBlocks: number;
+  oversizedGroups: number;
+}
+
 /**
  * Job `pass3`, params `{ month }`. One job transaction (inJobTransaction: planner guard, per-job
  * advisory lock): delete this job's previous auto/proposed matches (validated/rejected ones are
- * kept) and its anomalies, then stream the month's ledger residue by cursor, block by block:
- * a block = >= PAGE ledger rows of one currency, extended to whole days. Banks of the block's
- * window [first day - w, last day + w] come from a sliding window per currency (each bank day is
- * read once; rows matched by this job are dropped from it in memory).
- * Per block: 1:1 candidates (same currency, |days| <= w, |amount delta| <= amountBound), more than
- * maxBlockSize for a ledger -> oversized (anomaly, no match for that ledger); pairs scoring >=
- * proposeScore go to assignBlock; then exact-sum groups on what is left (1:N ledger targets, then
- * N:1 bank targets with the block's ledgers as pool). Status by score (auto >= autoAcceptScore,
- * proposed >= proposeScore). Ambiguities become 'ambiguous' anomalies (job_id, run_id).
- * Memory: the cursor page, one block and the bank window; never the whole month.
+ * kept) and all its anomalies, then stream the month's ledger residue by cursor.
+ *
+ * Blocks are data-defined, never by the fetch size (`opts.page`, test hook): one step = the core
+ * ledgers of one (currency, day) d, in cursor order. Competitors = the other unmatched, unblocked
+ * ledgers of the same currency within [d - 2w, d + 2w] (two ledgers in range of one bank are at most
+ * 2w apart): a lookbehind/lookahead buffer, the cursor being read ahead until day d + 2w is complete.
+ * Banks of the step = sliding window [d - w, d + w] (each bank day read once; rows matched by this
+ * job dropped in memory).
+ * Per step: 1:1 core candidates (same currency, |days| <= w, |amount delta| <= amountBound), more
+ * than maxBlockSize for a ledger -> oversized (anomaly, no match). Competitor pairs = competitors x
+ * banks that are candidates (>= proposeScore) of a core ledger. assignBlock runs on core + competitor
+ * pairs; only core ledgers are matched (a competitor's pair may take its bank first and is decided
+ * on its own day). An ambiguous group with a core ledger -> anomaly, all its rows blocked; one
+ * without core ledger is left to its own day. Then exact-sum groups: core ledgers as 1:N targets,
+ * then banks sharing a key with a core ledger as N:1 targets (pool = core ledgers). An eligible pool
+ * > GROUP_POOL_MAX -> 'oversized_group' anomaly, target never group-searched again.
+ * Memory: the ledger buffer (4w + 1 days of one currency, matched/blocked rows dropped) and the bank
+ * window (2w + 1 days); never the whole month.
  */
 export async function runPass3(
   { pool, logger }: JobContext,
   job: Job,
-): Promise<{ auto: number; proposed: number; ambiguous: number; oversizedBlocks: number }> {
+  opts: { page?: number } = {},
+): Promise<Pass3Result> {
+  const page = opts.page ?? PAGE;
   const month = monthOf(job);
   const run = await pool.query('SELECT rule_snapshot FROM campaign_runs WHERE id = $1 AND campaign_id = $2', [
     job.runId,
@@ -195,7 +218,7 @@ export async function runPass3(
   const f = parseRuleSet(run.rows[0].rule_snapshot).passes.fuzzy;
   const w = f.dateWindowDays;
   const bound = amountBound(f);
-  const out = { auto: 0, proposed: 0, ambiguous: 0, oversizedBlocks: 0 };
+  const out: Pass3Result = { auto: 0, proposed: 0, ambiguous: 0, oversizedBlocks: 0, oversizedGroups: 0 };
   const t0 = performance.now();
 
   await inJobTransaction(pool, job.id, async (c: PoolClient) => {
@@ -215,15 +238,24 @@ export async function runPass3(
         for (const row of r.rows as DbRow[]) win.push(toRow(row, 'bank'));
         hi = to;
       }
-      win = win.filter((b) => b.day >= lo && !b.used);
+      // In place (no new large array per step: they pile up in large-object space until a major GC).
+      let k = 0;
+      while (k < win.length && win[k]!.day < lo) k++;
+      if (k > 0) win.splice(0, k);
+      let used = 0;
+      for (const b of win) if (b.used) used++;
+      if (used * 4 > win.length) win = win.filter((b) => !b.used); // occasional compaction
     };
 
-    const processBlock = async (ledgers: Row[]): Promise<void> => {
-      await slide(ledgers[0]!.currency, ledgers[0]!.day - w, ledgers[ledgers.length - 1]!.day + w);
-      const banks = win.filter((b) => !b.blocked);
-      const byAmount = bound === null ? banks : [...banks].sort((a, b) => (a.amountMinor < b.amountMinor ? -1 : a.amountMinor > b.amountMinor ? 1 : cmpId(a.id, b.id)));
-      const ledgerById = new Map(ledgers.map((l) => [l.id, l]));
-      const bankById = new Map(banks.map((b) => [b.id, b]));
+    /** One day: `core` ledgers, `eachCompetitor` visits the other unmatched ledgers within 2w. */
+    const step = async (core: Row[], eachCompetitor: (fn: (l: Row) => void) => void): Promise<void> => {
+      const d = core[0]!.day;
+      await slide(core[0]!.currency, d - w, d + w);
+      const banks = win.filter((b) => !b.used && !b.blocked);
+      const byAmount = bound === null ? banks : banks.sort(byAmountThenId);
+      const ledgerById = new Map(core.map((l) => [l.id, l]));
+      const bankById = new Map<string, Row>();
+      const isCore = new Set(core.map((l) => l.id));
       const matches: NewMatch[] = [];
       const anomalies: { ids: string[]; details: object }[] = [];
       const addMatch = (score: number, kind: NewMatch['kind'], ls: Row[], bs: Row[]): void => {
@@ -233,13 +265,16 @@ export async function runPass3(
         matches.push({ score, status, kind, ledgers: ls, banks: bs });
         out[status]++;
       };
-
-      // 1:1 candidates.
-      const pairs = [];
-      for (const l of ledgers) {
-        const cands = (bound === null ? byAmount : amountRange(byAmount, l.amountMinor - bound, l.amountMinor + bound)).filter(
-          (b) => Math.abs(b.day - l.day) <= w,
+      const candidates = (l: Row, rows: Row[]): Row[] =>
+        (bound === null ? rows : amountRange(rows, l.amountMinor - bound, l.amountMinor + bound)).filter(
+          (r) => Math.abs(r.day - l.day) <= w,
         );
+
+      // 1:1: core pairs, then competitor pairs on the banks the core cares about.
+      const pairs = [];
+      const coreBanks = new Set<Row>();
+      for (const l of core) {
+        const cands = candidates(l, byAmount);
         if (cands.length > f.maxBlockSize) {
           l.blocked = true;
           out.oversizedBlocks++;
@@ -248,12 +283,29 @@ export async function runPass3(
         }
         for (const b of cands) {
           const score = scoreCandidate(l, b, f).score;
-          if (score >= f.proposeScore) pairs.push({ ledgerId: l.id, bankId: b.id, score });
+          if (score < f.proposeScore) continue;
+          pairs.push({ ledgerId: l.id, bankId: b.id, score });
+          coreBanks.add(b);
+          bankById.set(b.id, b);
         }
       }
+      if (coreBanks.size > 0) {
+        const targets = [...coreBanks].sort(byAmountThenId); // small: the core's candidate banks
+        eachCompetitor((l) => {
+          for (const b of candidates(l, targets)) {
+            const score = scoreCandidate(l, b, f).score;
+            if (score < f.proposeScore) continue;
+            pairs.push({ ledgerId: l.id, bankId: b.id, score });
+            ledgerById.set(l.id, l);
+          }
+        });
+      }
       const { chosen, ambiguous } = assignBlock(pairs, f);
-      for (const p of chosen) addMatch(p.score, 'one_to_one', [ledgerById.get(p.ledgerId)!], [bankById.get(p.bankId)!]);
+      for (const p of chosen) {
+        if (isCore.has(p.ledgerId)) addMatch(p.score, 'one_to_one', [ledgerById.get(p.ledgerId)!], [bankById.get(p.bankId)!]);
+      }
       for (const group of ambiguous) {
+        if (!group.some((p) => isCore.has(p.ledgerId))) continue; // decided on the competitors' own day
         for (const p of group) ledgerById.get(p.ledgerId)!.blocked = bankById.get(p.bankId)!.blocked = true;
         anomalies.push({
           ids: sortIds(group.flatMap((p) => [p.ledgerId, p.bankId])),
@@ -262,11 +314,15 @@ export async function runPass3(
         out.ambiguous++;
       }
 
-      // Exact-sum groups on the leftovers: a ledger <- N banks, then a bank <- N ledgers of the block.
+      // Exact-sum groups on the leftovers: a core ledger <- N banks, then a bank <- N core ledgers.
       const group = (target: Row, pool: Row[], kind: 'one_to_many' | 'many_to_one'): void => {
-        if (pool.length < 2) return;
-        const { solutions } = searchGroups(target, pool, f.maxGroupSize);
-        if (solutions.length === 1) {
+        if (pool.length < 2 || target.noGroup) return;
+        const { solutions, overflow } = searchGroups(target, pool, f.maxGroupSize);
+        if (overflow) {
+          target.noGroup = true;
+          anomalies.push({ ids: [target.id], details: { reason: 'oversized_group', target: target.id, maxPool: GROUP_POOL_MAX } });
+          out.oversizedGroups++;
+        } else if (solutions.length === 1) {
           const [ls, bs] = kind === 'one_to_many' ? [[target], solutions[0]!] : [solutions[0]!, [target]];
           addMatch(GROUP_SCORE, kind, ls, bs);
         } else if (solutions.length > 1) {
@@ -278,10 +334,10 @@ export async function runPass3(
           out.ambiguous++;
         }
       };
-      // Only banks sharing a key with a ledger of the block can be in a group (index kept small).
-      const ledgerIdx = keyIndex(ledgers.filter((l) => !l.used && !l.blocked));
+      // Only banks sharing a key with a core ledger can be in a group (index kept small).
+      const ledgerIdx = keyIndex(core.filter((l) => !l.used && !l.blocked));
       const bankIdx = keyIndex(banks.filter((b) => !b.used && !b.blocked && keysOf(b).some((k) => ledgerIdx.has(k))));
-      for (const l of ledgers) if (!l.used && !l.blocked) group(l, keyPool(bankIdx, l, w), 'one_to_many');
+      for (const l of core) if (!l.used && !l.blocked) group(l, keyPool(bankIdx, l, w), 'one_to_many');
       const targets = sortRows(new Set([...bankIdx.values()].flat()));
       for (const b of targets) if (!b.used && !b.blocked) group(b, keyPool(ledgerIdx, b, w), 'many_to_one');
 
@@ -307,29 +363,47 @@ export async function runPass3(
       }
     };
 
-    let buf: Row[] = [];
+    // buf: ledgers in cursor order (currency, day, id); [0, next) = lookbehind (days >= d - 2w),
+    // [next, ...) = not yet processed (lookahead read up to d + 2w).
+    const buf: Row[] = [];
+    let next = 0;
     let done = false;
-    while (!done || buf.length > 0) {
-      if (!done) {
-        const r = await c.query(`FETCH ${PAGE} FROM pass3_ledger`);
-        for (const row of r.rows as DbRow[]) buf.push(toRow(row, 'ledger'));
-        done = r.rows.length < PAGE;
+    const fetchMore = async (): Promise<void> => {
+      const r = await c.query(`FETCH ${page} FROM pass3_ledger`);
+      for (const row of r.rows as DbRow[]) buf.push(toRow(row, 'ledger'));
+      done = r.rows.length < page;
+    };
+    for (;;) {
+      if (next >= buf.length) {
+        if (done) break;
+        await fetchMore();
+        continue;
       }
-      // Keep the last (currency, day) back until it is complete: a day never spans two blocks.
-      let cut = buf.length;
-      if (!done) {
-        const last = buf[buf.length - 1]!;
-        while (cut > 0 && buf[cut - 1]!.currency === last.currency && buf[cut - 1]!.day === last.day) cut--;
+      const { currency: cur, day: d } = buf[next]!;
+      const last = buf[buf.length - 1]!;
+      if (!done && last.currency === cur && last.day <= d + 2 * w) {
+        await fetchMore(); // lookahead: all ledgers up to d + 2w must be buffered
+        continue;
       }
-      if (cut === 0) continue;
-      const ready = buf.slice(0, cut);
-      buf = buf.slice(cut);
-      for (let i = 0; i < ready.length; ) {
-        let j = i;
-        while (j < ready.length && ready[j]!.currency === ready[i]!.currency) j++;
-        await processBlock(ready.slice(i, j));
-        i = j;
-      }
+      let end = next;
+      while (end < buf.length && buf[end]!.currency === cur && buf[end]!.day === d) end++;
+      const [from, to] = [next, end];
+      await step(buf.slice(from, to), (fn) => {
+        for (let i = 0; i < buf.length; i++) {
+          const r = buf[i]!;
+          if (r.currency !== cur) {
+            if (i >= to) break;
+            continue;
+          }
+          if (r.day > d + 2 * w) break;
+          if ((i < from || i >= to) && r.day >= d - 2 * w && !r.used && !r.blocked) fn(r);
+        }
+      });
+      // Drop what no later day can see (other currency, or older than next day - 2w), in place.
+      let start = 0;
+      while (start < end && (buf[start]!.currency !== cur || buf[start]!.day < d + 1 - 2 * w)) start++;
+      buf.splice(0, start);
+      next = end - start;
     }
     await c.query('CLOSE pass3_ledger');
   });
