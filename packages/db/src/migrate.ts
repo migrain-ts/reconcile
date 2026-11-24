@@ -27,12 +27,16 @@ export async function runMigrations(pool: Pool): Promise<void> {
         await client.query('INSERT INTO schema_migrations (name) VALUES ($1)', [f]);
         await client.query('COMMIT');
       } catch (e) {
-        await client.query('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => {});
         throw e;
       }
     }
   } finally {
-    await client.query('SELECT pg_advisory_unlock(727001)').catch(() => {});
-    client.release();
+    let unlocked = true;
+    await client.query('SELECT pg_advisory_unlock(727001)').catch(() => {
+      unlocked = false;
+    });
+    // A connection that may still hold the lock is destroyed, not returned to the pool.
+    client.release(unlocked ? undefined : true);
   }
 }

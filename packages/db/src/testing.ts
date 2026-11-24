@@ -31,8 +31,9 @@ export async function withTestDb(fn: (pool: pg.Pool) => Promise<void>): Promise<
     await runMigrations(pool);
     await fn(pool);
   } finally {
-    await pool?.end();
-    await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
-    await admin.end();
+    // Independent cleanup steps: one failure must not skip the others nor mask fn's error.
+    await Promise.resolve(pool?.end()).catch(() => {});
+    await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`).catch(() => {});
+    await admin.end().catch(() => {});
   }
 }

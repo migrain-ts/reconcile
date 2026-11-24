@@ -42,6 +42,8 @@ All functions are pure and deterministic. Money is `bigint` minor units; no floa
 - Integrity lock: `match_items` has a UNIQUE partial index on `(transaction_id) WHERE active`; a second active match on a transaction fails with `23505`.
 - Indexes on `transactions`: only the PK and `(campaign_id, side, bucket)`. Matching indexes are added later from `EXPLAIN` evidence.
 - FK decision: FKs on cold/low-volume links (campaigns, runs, imports, import_errors, matches, match_items.match_id). No FK on `transactions.campaign_id`/`import_id` nor `match_items.transaction_id` (hot, COPY/bulk insert speed at 10M rows); integrity there is enforced by the application and the partial unique index.
+- Relations deliberately WITHOUT a foreign key: `transactions.campaign_id`, `transactions.import_id`, `match_items.transaction_id`, `matches.job_id`, `anomalies.run_id`, `anomalies.job_id`, `jobs.run_id`, `jobs.campaign_id`, `run_stats.run_id`. Where FKs exist the action is the default NO ACTION (deleting a campaign with dependents is blocked by design), except `match_items.match_id` (ON DELETE CASCADE).
+- Packages are consumed as TS source (package `exports` point to `src/*.ts`, no build step): runtime consumers need a TS runner (tsx).
 - Type convention: money is `bigint` minor units. `pg` returns int8 as a string and we keep that default (no global type parser): ids are strings, amounts are converted with `BigInt(str)`.
 
 ### db / test harness (`src/testing.ts`, `src/globalSetup.ts`)

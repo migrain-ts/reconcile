@@ -1,6 +1,8 @@
+import { readdirSync } from 'node:fs';
+import pg from 'pg';
 import type { Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
-import { runMigrations } from './migrate.js';
+import { MIGRATIONS_DIR, runMigrations } from './migrate.js';
 import { withTestDb } from './testing.js';
 
 async function seedCampaign(pool: Pool): Promise<string> {
@@ -11,10 +13,40 @@ async function seedCampaign(pool: Pool): Promise<string> {
 describe('schema', () => {
   it('applies migrations twice without error', () =>
     withTestDb(async (pool) => {
+      const count = async () =>
+        (await pool.query('SELECT count(*)::int AS n FROM schema_migrations')).rows[0].n as number;
+      const before = await count();
       await runMigrations(pool);
-      await runMigrations(pool);
+      expect(before).toBeGreaterThan(0);
+      expect(await count()).toBe(before);
+    }));
+
+  it('handles concurrent runMigrations on a fresh database', async () => {
+    const url = process.env.RECONCILE_TEST_PG_URL!;
+    const name = `t_conc_${Date.now()}`;
+    const admin = new pg.Client({ connectionString: url });
+    await admin.connect();
+    await admin.query(`CREATE DATABASE ${name}`);
+    const u = new URL(url);
+    u.pathname = `/${name}`;
+    const pool = new pg.Pool({ connectionString: u.toString() });
+    try {
+      await Promise.all([runMigrations(pool), runMigrations(pool)]);
+      const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).length;
       const r = await pool.query('SELECT count(*)::int AS n FROM schema_migrations');
-      expect(r.rows[0].n).toBeGreaterThan(0);
+      expect(r.rows[0].n).toBe(files);
+    } finally {
+      await pool.end();
+      await admin.query(`DROP DATABASE ${name} WITH (FORCE)`);
+      await admin.end();
+    }
+  });
+
+  it('rejects an invalid CHECK value (23514)', () =>
+    withTestDb(async (pool) => {
+      await expect(
+        pool.query(`INSERT INTO campaigns (name, status) VALUES ('c','bogus')`),
+      ).rejects.toMatchObject({ code: '23514' });
     }));
 
   it('creates jobs, run_stats and the other tables', () =>
