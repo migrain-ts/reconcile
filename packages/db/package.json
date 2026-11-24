@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@reconcile/core": "workspace:*",
     "@testcontainers/postgresql": "^12.2.2",
     "pg": "^8.23.1"
   },

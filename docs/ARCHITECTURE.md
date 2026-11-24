@@ -60,6 +60,30 @@ Postgres-backed queue on the `jobs` table. API: `enqueue` (one INSERT, Pool or P
 - Lease/heartbeat: the worker owns the job while `worker_id` matches, status is `running` and the lease is unexpired. `heartbeat` returns false otherwise (lost lease); `complete`/`fail` are no-ops unless worker_id matches and status is `running`.
 - `workerId` must be unique per concurrent execution slot (e.g. `<pid>-<slot>`): ownership is checked by worker_id only. `complete`/`fail` still succeed after lease expiry as long as nobody reclaimed the job (at-least-once semantics). The claim itself also enforces `attempts < maxAttempts` on expired leases, so attempts never exceed the bound.
 
+### db / campaigns, runs & planner (`src/campaigns.ts`, `src/planner.ts`)
+
+- `createCampaign` validates with `parseRuleSet` and stores the rule set in `rule_sets` (unique name `campaign-<uuid>`), linked by `campaigns.rule_set_id`; status `draft`.
+- Campaign state machine (`transitionCampaign`, pure; anything else throws `InvalidTransitionError`):
+
+```
+draft --imports_done--> ready --run_started--> running --run_completed--> completed
+ready --imports_done--> ready (idempotent)     running --run_partial-->   partial
+completed|partial|failed --relaunch--> ready   running --run_failed-->    failed
+```
+  `markImportsDone` applies `imports_done` when every import is `done` and at least one ledger and one bank import exist.
+- `startRun` (one transaction): `SELECT ... FOR UPDATE` on the campaign, reject with `RunAlreadyActiveError` if status is `running` or a run is queued/running (concurrent calls: exactly one wins), require `ready`, insert `campaign_runs` (`running`, `rule_snapshot` = rule set at that moment), query distinct months of the campaign's transactions (both sides), `planJobs` + `enqueue`, set campaign `running`, commit. Run and jobs appear atomically or not at all.
+- `planJobs(runId, campaignId, rules, months)` is pure. Phases (a phase without jobs is simply absent; numbers are fixed so the barrier holds):
+
+| Phase | Jobs | Params |
+|---|---|---|
+| 1 | `pass1` per bucket (skipped if `exact.enabled === false`) | `{bucket}` |
+| 2 / 3 | `pass2` even / odd parity months | `{month}` |
+| 4 / 5 | `pass3` even / odd parity months | `{month}` |
+| 6 | `finalize` | `{}` |
+
+- Month parity = `(year*12 + month) % 2`: adjacent calendar months always differ (also Dec to Jan), so months of one phase are at least one full month apart and the +-14-day read margins (max `dateWindowDays`) of two jobs in the same phase never overlap.
+- `refreshRunStatus` (after `finalize`): `failed` if every job failed, `partial` if any failed, else `completed`; sets `campaign_runs.status`/`finished_at` and moves the campaign out of `running`. Idempotent (campaign only transitioned while `running`).
+
 ## packages/ingest
 
 Turns a source file into `NormalizedTx` using a **source profile** (zod `sourceProfileSchema`, type `SourceProfile`): `format` (csv|json|ndjson), `csv {delimiter, hasHeader, encoding utf-8|latin1}`, `columns` (name map; `amount` and `bookedOn` required; `externalId`, `currency`, `reference`, `counterparty`, `label` optional), `defaultCurrency`, `dateFormat`, `decimalSeparator`, `thousandSeparator`, `signConvention` (`as-is`|`invert`). Presets in `presets.ts`: `csvFr`, `csvUs`, `ndjson`.

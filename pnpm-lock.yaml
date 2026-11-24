@@ -75,6 +75,9 @@ importers:
 
   packages/db:
     dependencies:
+      '@reconcile/core':
+        specifier: workspace:*
+        version: link:../core
       '@testcontainers/postgresql':
         specifier: ^12.2.2
         version: 12.2.2(bare-buffer@3.7.3)
