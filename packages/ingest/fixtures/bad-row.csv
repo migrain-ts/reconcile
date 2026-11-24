@@ -1,0 +1,4 @@
+id;amount;currency;date;label
+1;1,00;EUR;01.01.2026;a
+2;2,00;EUR
+3;3,00;EUR;03.01.2026;c

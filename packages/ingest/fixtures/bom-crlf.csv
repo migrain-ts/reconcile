@@ -1,0 +1,7 @@
+﻿id;amount;currency;date;label
+1;1 234,56;EUR;31.12.2025;"Line one
+line two; semi"
+2;-10,00;EUR;01.01.2026;plain
+3;0,99;EUR;02.01.2026;last
+
+

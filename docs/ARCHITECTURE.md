@@ -62,6 +62,14 @@ Postgres-backed queue on the `jobs` table. API: `enqueue` (one INSERT, Pool or P
 
 ## packages/ingest
 
+Turns a source file into `NormalizedTx` using a **source profile** (zod `sourceProfileSchema`, type `SourceProfile`): `format` (csv|json|ndjson), `csv {delimiter, hasHeader, encoding utf-8|latin1}`, `columns` (name map; `amount` and `bookedOn` required; `externalId`, `currency`, `reference`, `counterparty`, `label` optional), `defaultCurrency`, `dateFormat`, `decimalSeparator`, `thousandSeparator`, `signConvention` (`as-is`|`invert`). Presets in `presets.ts`: `csvFr`, `csvUs`, `ndjson`.
+
+`parseRecords(input: Readable, profile)` is an async generator (never buffers the file) yielding `{ rowNumber, record }` or `{ rowNumber, error }`. Record values are always strings. `rowNumber` is the 1-based record number (CSV header, empty CSV lines and blank NDJSON lines excluded).
+- CSV: `csv-parse` (BOM stripped, CRLF, quoted newlines, custom delimiter, latin1). Without header, columns are addressed by 0-based index string (`"2"`). A malformed row (e.g. wrong column count) yields an error entry and parsing continues. Unrecoverable errors (unterminated quote, input stream error) make the iterator throw after previously parsed rows were yielded.
+- JSON array: `stream-json` `streamArray`; NDJSON: line splitting, a bad line yields an error entry. JSON numbers are stringified; nested objects are flattened to dotted keys (`meta.ref`), so a column can be mapped as `"meta.ref"`. A non-object element yields an error entry; invalid JSON in an array is unrecoverable (throws).
+
+`normalizeRow(record, profile, side, buckets = 64)` never throws; returns `{ ok: true, tx }` or `{ ok: false, error }` (missing/invalid amount, date or currency; currency = mapped column, else `defaultCurrency`, else `missing currency`). It applies `parseAmount` (+ sign inversion), `parseDate`, `normalizeText`/`normalizeReference`, `bucketOf` and `computeDedupKey` from `@reconcile/core`.
+
 ## packages/bench
 
 ## apps/api

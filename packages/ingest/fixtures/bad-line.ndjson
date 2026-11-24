@@ -1,0 +1,3 @@
+{"id":"1","amount":12.5,"currency":"EUR","date":"2025-12-31","meta":{"ref":"INV-1"}}
+{not json
+{"id":"2","amount":-3,"currency":"EUR","date":"2026-01-01","meta":{"ref":"INV-2"}}
