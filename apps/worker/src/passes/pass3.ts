@@ -122,6 +122,28 @@ export function amountBound(f: Fuzzy): bigint | null {
   return BigInt(Math.max(-1, Math.ceil(f.amountScaleMinor * (1 - need)) + 1));
 }
 
+/**
+ * Upper bound of scoreCandidate(l, b, f).score from its cheap components only (amount, date,
+ * reference computed exactly as scoreCandidate does; counterparty and label similarities, the costly
+ * trigram/token Dice, taken as 1). Same currency assumed (the callers' candidates are). Pass 3 skips
+ * a pair whose bound is below proposeScore (minus a float slack): such a pair could never reach
+ * proposeScore, so skipping it leaves every result identical (Task 22b: candidates per ledger grow
+ * with the density of rows per day, this keeps the costly scoring to the few that can pass).
+ */
+export function scoreUpperBound(l: NormalizedTx & { day: number }, b: NormalizedTx & { day: number }, f: Fuzzy): number {
+  const w = f.weights;
+  const delta = l.amountMinor - b.amountMinor;
+  const amount = Math.max(0, 1 - Number(delta < 0n ? -delta : delta) / f.amountScaleMinor);
+  const dd = Math.abs(l.day - b.day);
+  const date = f.dateWindowDays === 0 ? (dd === 0 ? 1 : 0) : Math.max(0, 1 - dd / f.dateWindowDays);
+  const reference = l.referenceNorm !== '' && l.referenceNorm === b.referenceNorm ? 1 : 0;
+  const total = w.amount + w.date + w.reference + w.counterparty + w.label;
+  return (w.amount * amount + w.date * date + w.reference * reference + w.counterparty + w.label) / total;
+}
+
+/** Float slack of the pre-filter: a pair is skipped only when its bound is clearly below proposeScore. */
+const BOUND_EPS = 1e-9;
+
 function statusOf(score: number, f: Fuzzy): NewMatch['status'] | null {
   return score >= f.autoAcceptScore ? 'auto' : score >= f.proposeScore ? 'proposed' : null;
 }
@@ -284,6 +306,12 @@ export async function runPass3(
         out[status]++;
         out.rows += ls.length + bs.length;
       };
+      /** Score of (l, b), or null when it cannot reach proposeScore (bound first: see scoreUpperBound). */
+      const scoreOf = (l: Row, b: Row): number | null => {
+        if (scoreUpperBound(l, b, f) < f.proposeScore - BOUND_EPS) return null;
+        const score = scoreCandidate(l, b, f).score;
+        return score < f.proposeScore ? null : score;
+      };
       const candidates = (l: Row, rows: Row[]): Row[] =>
         (bound === null ? rows : amountRange(rows, l.amountMinor - bound, l.amountMinor + bound)).filter(
           (r) => Math.abs(r.day - l.day) <= w,
@@ -302,8 +330,8 @@ export async function runPass3(
         }
         for (const b of cands) {
           if (rejected(l.id, b.id)) continue;
-          const score = scoreCandidate(l, b, f).score;
-          if (score < f.proposeScore) continue;
+          const score = scoreOf(l, b);
+          if (score === null) continue;
           pairs.push({ ledgerId: l.id, bankId: b.id, score });
           coreBanks.add(b);
           bankById.set(b.id, b);
@@ -314,8 +342,8 @@ export async function runPass3(
         eachCompetitor((l) => {
           for (const b of candidates(l, targets)) {
             if (rejected(l.id, b.id)) continue;
-            const score = scoreCandidate(l, b, f).score;
-            if (score < f.proposeScore) continue;
+            const score = scoreOf(l, b);
+            if (score === null) continue;
             pairs.push({ ledgerId: l.id, bankId: b.id, score });
             ledgerById.set(l.id, l);
           }

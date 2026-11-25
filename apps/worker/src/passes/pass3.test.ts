@@ -3,13 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Pool } from 'pg';
-import { defaultRuleSet, type RuleSet } from '@reconcile/core';
+import { defaultRuleSet, scoreCandidate, type RuleSet } from '@reconcile/core';
 import { monthParity, type Job } from '@reconcile/db';
 import { withTestDb } from '@reconcile/db/testing';
 import { defaultMix, generateDataset } from '@reconcile/bench';
 import { importFile, presets, registerImport } from '@reconcile/ingest';
 import { handlers } from '../handlers/index.js';
-import { BANK_WINDOW_SQL, LEDGER_CURSOR_SQL, runPass3 } from './pass3.js';
+import { BANK_WINDOW_SQL, LEDGER_CURSOR_SQL, runPass3, scoreUpperBound } from './pass3.js';
 import { PASS_SETTINGS } from './sql.js';
 import { seedSynthetic } from './synthetic.js';
 
@@ -95,6 +95,35 @@ async function duplicatedActiveItems(pool: Pool): Promise<string[]> {
 }
 
 const FEB = '2025-02-01';
+
+describe('scoreUpperBound', () => {
+  it('is never below scoreCandidate (random pairs, several configs): a safe pre-filter', () => {
+    let s = 12345;
+    const rnd = (): number => ((s = (s * 1103515245 + 12345) >>> 0) / 2 ** 32);
+    const pick = <T,>(a: T[]): T => a[Math.floor(rnd() * a.length)]!;
+    const words = ['', 'acme', 'acme sa', 'carte 12/03 acme', 'bolt', 'bolt sarl', 'zz'];
+    const refs = ['', 'r1', 'r2'];
+    const tx = (side: 'ledger' | 'bank') => {
+      const d = `2024-03-${String(1 + Math.floor(rnd() * 28)).padStart(2, '0')}`;
+      return {
+        id: '1', side, externalId: null, amountMinor: BigInt(Math.floor(rnd() * 2000) - 1000), currency: 'EUR', bookedOn: d,
+        referenceNorm: pick(refs), counterpartyNorm: pick(words), labelNorm: pick(words), dedupKey: '', bucket: 0,
+        day: Date.parse(`${d}T00:00:00Z`) / 86_400_000,
+      };
+    };
+    const configs = [
+      defaultRuleSet.passes.fuzzy,
+      { ...defaultRuleSet.passes.fuzzy, dateWindowDays: 0 },
+      { ...defaultRuleSet.passes.fuzzy, amountScaleMinor: 1, weights: { amount: 1, date: 0.3, reference: 0, counterparty: 0.7, label: 0.2 } },
+    ];
+    for (const f of configs) {
+      for (let i = 0; i < 20_000; i++) {
+        const [l, b] = [tx('ledger'), tx('bank')];
+        expect(scoreUpperBound(l, b, f)).toBeGreaterThanOrEqual(scoreCandidate(l, b, f).score);
+      }
+    }
+  });
+});
 
 describe('runPass3', () => {
   it('noisy label but same reference/amount/date/counterparty -> auto; no reference -> proposed', () =>
