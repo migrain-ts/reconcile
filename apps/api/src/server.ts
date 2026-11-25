@@ -91,7 +91,8 @@ export function buildServer(deps: Deps, opts: ServerOptions = {}): App {
     );
   }
 
-  if (opts.corsOrigin?.length) app.register(cors, { origin: opts.corsOrigin });
+  // Every method the routes expose (DELETE /imports/:id included; the plugin default is GET,HEAD,POST).
+  if (opts.corsOrigin?.length) app.register(cors, { origin: opts.corsOrigin, methods: ['GET', 'HEAD', 'POST', 'DELETE'] });
   app.register(multipart, { limits: { fileSize: deps.maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES, files: 1 } });
   app.register(swagger, {
     openapi: {

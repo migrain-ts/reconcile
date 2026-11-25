@@ -694,3 +694,30 @@ describe('export', () => {
     );
   }, 60_000);
 });
+
+describe('cors', () => {
+  // No database needed: the CORS plugin answers the preflight before any route handler runs.
+  const origin = 'http://localhost:5173';
+  const preflight = async (method: string) => {
+    const app = buildServer({ pool: {} as Pool, uploadDir: join(tmpdir(), 'api-cors-unused') }, { corsOrigin: [origin] });
+    try {
+      return await app.inject({
+        method: 'OPTIONS',
+        url: '/imports/1',
+        headers: { origin, 'access-control-request-method': method },
+      });
+    } finally {
+      await app.close();
+    }
+  };
+
+  it('allows the DELETE preflight from the web origin (DELETE /imports/:id)', async () => {
+    const res = await preflight('DELETE');
+    expect(res.statusCode).toBe(204);
+    expect(res.headers['access-control-allow-origin']).toBe(origin);
+    const methods = String(res.headers['access-control-allow-methods']).split(',').map((m) => m.trim());
+    expect(methods).toEqual(expect.arrayContaining(['GET', 'HEAD', 'POST', 'DELETE']));
+    expect(methods).not.toContain('PUT');
+    expect(methods).not.toContain('PATCH');
+  });
+});

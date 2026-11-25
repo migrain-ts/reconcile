@@ -188,6 +188,7 @@
   [data-ds="ledger-light"],
   [data-ds="ledger-light"] * {
     font-family:
+      "Inter Variable", /* Reconcile: self-hosted @fontsource-variable/inter */
       "Inter",
       ui-sans-serif,
       system-ui,

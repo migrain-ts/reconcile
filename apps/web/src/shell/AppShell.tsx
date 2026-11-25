@@ -29,7 +29,7 @@ export function AppShell() {
         <SidebarHeader className="px-5">
           <span className="text-base font-semibold tracking-tight text-foreground">Reconcile</span>
         </SidebarHeader>
-        <SidebarContent className="p-3">
+        <SidebarContent className="px-2 py-3 md:p-3">
           <nav aria-label="Navigation principale">
             <ul className="flex flex-row flex-wrap gap-1 md:flex-col">
               {NAV.map(({ to, label, icon: Icon }) => (
