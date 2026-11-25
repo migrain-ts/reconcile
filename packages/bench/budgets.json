@@ -1,32 +1,51 @@
 {
-  "version": 1,
+  "version": 2,
   "hardwareProfile": {
     "cpu": "Apple M1 Max, 10 cores",
     "ramGb": 32,
     "postgres": "17.11 in Docker Desktop 28.4.0 (VM 10 CPUs, 6.28 GiB), config/postgres-bench.conf",
     "workers": "4 processes x concurrency 1 (pnpm bench defaults)",
-    "measuredOn": "2026-11-25, docs/benchmarks/2026-11-25-1m.md and docs/benchmarks/sweep/",
-    "rule": "time = max measured x 1.5 (rounded up); import floor = min measured / 1.5 (rounded down to 1000); RSS = max measured x 1.3 (rounded up to 10 MB); accuracy floors = Task 18 frozen floors, or the measured value rounded down to 3 decimals when lower at that size"
+    "measuredOn": "2026-11-25; every value below cites committed reports under docs/benchmarks/",
+    "rule": "time = max measured x 1.5, rounded up to 1 s; import floor = min measured / 1.5, rounded down to 1000 rows/s; RSS = max measured x 1.3, rounded up to 10 MB; accuracy = Task 18 frozen floors (autoPrecision 0.99, recall 0.984, autoRecall 0.814), or the measured value rounded down to 3 decimals when it is lower at that size"
   },
   "workerRssCapMb": 360,
+  "workerRssCapSource": "272.8 MB = max worker peak RSS over every committed post-fix run, any workers x concurrency (sweep/2026-11-25-1m-w2c2.json, during the import) x 1.3 = 354.6 -> 360",
   "sizes": {
     "100k": {
-      "maxTotalWallSeconds": 12,
-      "minImportRowsPerSec": 29000,
-      "maxWorkerPeakRssMb": 270,
+      "maxTotalWallSeconds": 11,
+      "minImportRowsPerSec": 32000,
+      "maxWorkerPeakRssMb": 230,
       "minAutoPrecision": 0.99,
       "minRecall": 0.984,
       "minAutoRecall": 0.814,
-      "maxAmbiguousAutoMatched": 0
+      "maxAmbiguousAutoMatched": 0,
+      "sources": {
+        "maxTotalWallSeconds": "6.8 s (2026-11-25-100k.json, the only committed 100k run) x 1.5 = 10.2 -> 11",
+        "minImportRowsPerSec": "49 237 rows/s (2026-11-25-100k.json) / 1.5 = 32 824 -> 32 000",
+        "maxWorkerPeakRssMb": "171.3 MB (2026-11-25-100k.json) x 1.3 = 222.7 -> 230",
+        "minAutoPrecision": "Task 18 floor (measured 1.0000)",
+        "minRecall": "Task 18 floor (measured 0.98402)",
+        "minAutoRecall": "Task 18 floor (measured 0.81482)",
+        "maxAmbiguousAutoMatched": "Task 18 rule (measured 0)"
+      }
     },
     "1m": {
       "maxTotalWallSeconds": 94,
-      "minImportRowsPerSec": 43000,
-      "maxWorkerPeakRssMb": 320,
+      "minImportRowsPerSec": 48000,
+      "maxWorkerPeakRssMb": 310,
       "minAutoPrecision": 0.99,
       "minRecall": 0.984,
       "minAutoRecall": 0.813,
-      "maxAmbiguousAutoMatched": 0
+      "maxAmbiguousAutoMatched": 0,
+      "sources": {
+        "maxTotalWallSeconds": "max of the committed 4x1 Docker runs 62.6 / 57.6 / 55.6 s (2026-11-25-1m.json, sweep/2026-11-25-1m-w4c1.json, sweep/2026-11-25-1m-docker-repeat.json) x 1.5 = 93.9 -> 94",
+        "minImportRowsPerSec": "min of the same runs 72 031 / 72 036 / 72 067 rows/s / 1.5 = 48 021 -> 48 000",
+        "maxWorkerPeakRssMb": "max of the same runs 235.1 / 221.1 / 221.8 MB x 1.3 = 305.6 -> 310",
+        "minAutoPrecision": "Task 18 floor (measured 1.0000)",
+        "minRecall": "Task 18 floor (measured 0.98524)",
+        "minAutoRecall": "measured 0.81315 < Task 18 floor 0.814, rounded down -> 0.813",
+        "maxAmbiguousAutoMatched": "Task 18 rule (measured 0)"
+      }
     }
   }
 }

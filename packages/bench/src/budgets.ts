@@ -16,6 +16,22 @@ export interface BudgetMetrics {
 }
 
 /** Limits of one size class; every field optional (absent = not budgeted). */
+import type { BenchResult } from './report.js';
+
+/** Budget metrics of a complete report (the JSON written by the harness); throws on a partial one. */
+export function budgetMetrics(r: BenchResult): BudgetMetrics {
+  if (!r.run || !r.import || !r.memory || !r.accuracy) throw new Error('incomplete benchmark result');
+  return {
+    totalWallSeconds: r.run.totalWallMs / 1000,
+    importRowsPerSec: r.import.overallRowsPerSec,
+    workerPeakRssMb: Math.max(0, ...r.memory.processes.filter((p) => p.role.startsWith('worker')).map((p) => p.peakRssMb)),
+    autoPrecision: r.accuracy.autoPrecision,
+    recall: r.accuracy.recall,
+    autoRecall: r.accuracy.autoRecall,
+    ambiguousAutoMatched: r.accuracy.ambiguousAutoMatched,
+  };
+}
+
 export interface SizeBudget {
   maxTotalWallSeconds?: number;
   minImportRowsPerSec?: number;
@@ -24,6 +40,8 @@ export interface SizeBudget {
   minRecall?: number;
   minAutoRecall?: number;
   maxAmbiguousAutoMatched?: number;
+  /** Per budget: the measured value, the committed report(s) and the margin rule it comes from. */
+  sources?: Record<string, string>;
 }
 
 export interface Budgets {
@@ -31,6 +49,7 @@ export interface Budgets {
   hardwareProfile: Record<string, unknown>;
   /** Hard per-worker-process RSS cap, independent of the size (spec §5.7). */
   workerRssCapMb: number;
+  workerRssCapSource?: string;
   /** Size class key: `100k`, `1m`, ... (`-per-side` suffixed for per-side runs). */
   sizes: Record<string, SizeBudget>;
 }
@@ -43,7 +62,7 @@ export interface BudgetRow {
   ok: boolean;
 }
 
-const RULES: { key: keyof SizeBudget; metric: keyof BudgetMetrics; op: '<=' | '>=' }[] = [
+const RULES: { key: Exclude<keyof SizeBudget, 'sources'>; metric: keyof BudgetMetrics; op: '<=' | '>=' }[] = [
   { key: 'maxTotalWallSeconds', metric: 'totalWallSeconds', op: '<=' },
   { key: 'minImportRowsPerSec', metric: 'importRowsPerSec', op: '>=' },
   { key: 'maxWorkerPeakRssMb', metric: 'workerPeakRssMb', op: '<=' },

@@ -8,8 +8,8 @@ import { parseArgs, promisify } from 'node:util';
 import { anomaliesPage, getReport, matchesPage, runMigrations, transactionsPage } from '@reconcile/db';
 import pg from 'pg';
 import { evaluateAccuracy } from './accuracy.js';
-import { checkBudgets, formatBudgetTable, type Budgets } from './budgets.js';
-import { runPipeline } from './chaos.js';
+import { budgetMetrics, checkBudgets, formatBudgetTable, type Budgets } from './budgets.js';
+import { runPipeline, stopAllWorkers } from './chaos.js';
 import { defaultMix, generateDataset } from './generate.js';
 import { captureHardware, tryExec } from './hardware.js';
 import { renderMarkdown, summarizePasses, type BenchResult, type Explain, type JobTiming, type ProcessMemory } from './report.js';
@@ -126,6 +126,23 @@ export function redactUrl(url: string): string {
   }
 }
 
+/**
+ * Signal cleanup (SIGINT/SIGTERM): stop the samplers, stop every worker child (SIGTERM, then SIGKILL),
+ * drop the bench database. Each step is attempted even if an earlier one failed; never throws.
+ */
+export async function signalCleanup(steps: { stopSamplers: () => void; stopWorkers: () => Promise<void>; dropDb: () => Promise<void> }): Promise<void> {
+  try {
+    steps.stopSamplers();
+  } catch {
+    /* best effort */
+  }
+  await steps.stopWorkers().catch((e) => console.error(`stopping workers failed: ${String(e)}`));
+  await steps.dropDb().catch((e) => console.error(`drop failed: ${String(e)}`));
+}
+
+/** Exit code of the signal being handled (130 SIGINT, 143 SIGTERM); null while none. */
+let signalled: number | null = null;
+
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const log = (msg: string): void => console.log(`[bench ${new Date().toISOString().slice(11, 19)}] ${msg}`);
 
@@ -222,6 +239,30 @@ async function main(): Promise<void> {
   const pool = new pg.Pool({ connectionString: dbUrl, max: 4 });
   pool.on('error', () => {});
   let exitCode = 0;
+  let stopped = false;
+  const onSignal = (code: number) => (): void => {
+    if (signalled !== null) process.exit(code); // second signal: give up at once
+    signalled = code;
+    log(`signal received: stopping workers${o.keepDb ? '' : `, dropping ${dbName}`}`);
+    void signalCleanup({
+      stopSamplers: () => {
+        stopped = true;
+      },
+      stopWorkers: () => stopAllWorkers(5_000),
+      dropDb: async () => {
+        if (o.keepDb) return;
+        const c = new pg.Client({ connectionString: o.databaseUrl });
+        await c.connect();
+        try {
+          await c.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+        } finally {
+          await c.end().catch(() => {});
+        }
+      },
+    }).finally(() => process.exit(code));
+  };
+  process.on('SIGINT', onSignal(130));
+  process.on('SIGTERM', onSignal(143));
   try {
     await runMigrations(pool);
     r.hardware = await captureHardware(pool, o.pgContainer);
@@ -229,7 +270,6 @@ async function main(): Promise<void> {
     log(`database ${dbName} ready; ${o.workers} worker(s) x ${o.concurrency}`);
 
     // 3. samplers: jobs + WAL (250 ms), RSS per process (500 ms), Postgres memory
-    let stopped = false;
     const firstRunning = new Map<string, number>();
     const firstDone = new Map<string, number>();
     const jobInfo = new Map<string, { kind: string; importId?: string }>();
@@ -314,7 +354,10 @@ async function main(): Promise<void> {
         workerEnv,
         timeoutMs: 45 * 60_000,
         snapshot: false,
-        onSpawn: (pid) => pids.push(pid),
+        onSpawn: (pid) => {
+          pids.push(pid);
+          log(`worker spawned pid ${pid}`);
+        },
         onLog: (l) => {
           const msg = String(l.msg ?? '');
           const mm = /^(pass1|pass2|pass3|finalize) done$/.exec(msg);
@@ -539,20 +582,7 @@ async function main(): Promise<void> {
 
     // 9. budgets
     const budgets: Budgets = JSON.parse(await readFile(join(BENCH_DIR, 'budgets.json'), 'utf8'));
-    const workerPeak = Math.max(0, ...[...mem.values()].filter((p) => p.role.startsWith('worker')).map((p) => p.peakRssMb));
-    const rows = checkBudgets(
-      {
-        totalWallSeconds: totalWallMs / 1000,
-        importRowsPerSec: r.import.overallRowsPerSec,
-        workerPeakRssMb: workerPeak,
-        autoPrecision: r.accuracy.autoPrecision,
-        recall: r.accuracy.recall,
-        autoRecall: r.accuracy.autoRecall,
-        ambiguousAutoMatched: r.accuracy.ambiguousAutoMatched,
-      },
-      budgets,
-      sizeKey,
-    );
+    const rows = checkBudgets(budgetMetrics(r), budgets, sizeKey);
     r.budgets = { sizeKey, rows };
     r.meta.complete = true;
     await save();
@@ -576,11 +606,13 @@ async function main(): Promise<void> {
     else log(`kept database ${dbName}`);
     await admin.end().catch(() => {});
   }
-  process.exit(exitCode);
+  if (signalled === null) process.exit(exitCode); // else the signal handler exits once cleaned up
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   main().catch((e) => {
+    // after a signal, errors of the interrupted run (e.g. a stopped worker) are expected: the handler exits
+    if (signalled !== null) return;
     console.error(e instanceof Error ? (e.stack ?? e.message) : e);
     process.exit(1);
   });

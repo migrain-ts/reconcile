@@ -211,7 +211,7 @@ Baseline 1M (2026-11-25, `docs/benchmarks/2026-11-25-1m.md` and `-100k.md`, git 
 | measure | 1M (4 x 1) | 100k (4 x 1) |
 |---|---|---|
 | total wall time (spawn -> run completed) | 62.6 s (other 4 x 1 runs the same day: 55.6, 57.6, 62.2, 62.5 s) | 6.8 s (others: 7.0, 7.8 s) |
-| import (both files concurrently, all indexes) | 13.9 s, 72 031 rows/s (other runs 60-72k) | 2.0 s, 49 237 rows/s |
+| import (both files concurrently, all indexes; from pipeline start, incl. registration and worker start-up) | 13.9 s, 72 031 rows/s (other committed 4 x 1 Docker runs: 72 036, 72 067; other configs 55-68k) | 2.0 s, 49 237 rows/s |
 | startRun (ANALYZE + months + plan) | 576 ms (ANALYZE alone 287 ms, months DISTINCT 285 ms: seq scan of the campaign, linear: ~3 s at 10M) | 354 ms |
 | pass 1 / 2 / 3 / finalize wall window | 4.7 s / 2.5 s / 29.5 s / 11.4 s | 0.52 / 0.51 / 2.4 / 0.83 s |
 | pass 3 median / max job | 4.5 s / 5.4 s | 274 / 355 ms |
@@ -226,14 +226,14 @@ Baseline 1M (2026-11-25, `docs/benchmarks/2026-11-25-1m.md` and `-100k.md`, git 
 - Results at 1M: duplicate anomalies 10 072 = the 10 072 truth copies; orphans 67 840 ledger / 64 482 bank for 54 848 / 54 862 truth orphans (extras = ambiguous units and missed fuzzyLabel pairs, as at 20k). New at 1M density: 6 incorrect `proposed` pass-3 matches (5 touching orphan rows, oneToMany recall 0.9994): proposals, never auto.
 - 10M (LINEAR extrapolation from 1M, not measured): database ~7.2 GB (`transactions` + indexes ~4.6 GB); the hot set no longer fits the 6.28 GiB Docker VM (~2.4 GB available next to the other containers), so Task 23 needs the Docker memory limit raised (>= 12-16 GB) or a native Postgres on the 32 GB host. Duration: pass 3 alone ~x15 per x10 rows -> ~30 min of pass-3 job time, ~7-8 min wall with 4 processes, total ~15-20 min if I/O stays in RAM.
 
-Budgets (`budgets.json`, `--assert-budgets`: exit 1 and a FAIL table on any violation; `checkBudgets` unit-tested). Valid for the hardware profile recorded in the file and the default 4 x 1 workers. Rule: time = max measured x 1.5 rounded up; import floor = min measured / 1.5 rounded down to 1 000; RSS = max measured x 1.3 rounded up to 10 MB; accuracy = Task 18 frozen floors, or the measured value rounded down to 3 decimals when lower at that size. No 10M budget (spec: Task 23).
+Budgets (`budgets.json`, `--assert-budgets`: exit 1 and a FAIL table on any violation; `checkBudgets` unit-tested, and a test checks that the committed official reports pass). Each value carries a `sources` entry in the file: measured value, committed report(s), margin applied. Valid for the hardware profile recorded in the file and the default 4 x 1 workers. Rule: time = max measured x 1.5 rounded up; import floor = min measured / 1.5 rounded down to 1 000; RSS = max measured x 1.3 rounded up to 10 MB; accuracy = Task 18 frozen floors, or the measured value rounded down to 3 decimals when lower at that size. No 10M budget (spec: Task 23).
 
 | budget | 100k | 1m |
 |---|---|---|
-| total wall time | <= 12 s (120 s per million rows: fixed start-up dominates) | <= 94 s (94 s per million rows) |
-| import throughput | >= 29 000 rows/s | >= 43 000 rows/s |
-| peak RSS of any worker process | <= 270 MB | <= 320 MB |
-| worker RSS hard cap, any size (spec §5.7) | <= 360 MB | <= 360 MB |
+| total wall time | <= 11 s (6.8 s x 1.5; 110 s per million rows: fixed start-up dominates) | <= 94 s (max of the three committed 4 x 1 Docker runs 62.6 s x 1.5; 94 s per million rows) |
+| import throughput | >= 32 000 rows/s (49 237 / 1.5) | >= 48 000 rows/s (min 72 031 / 1.5) |
+| peak RSS of any worker process | <= 230 MB (171.3 x 1.3) | <= 310 MB (max 235.1 x 1.3) |
+| worker RSS hard cap, any size (spec §5.7) | <= 360 MB (272.8 MB, max of every committed post-fix run whatever the workers, 2 x 2 import, x 1.3) | <= 360 MB |
 | autoPrecision | >= 0.99 | >= 0.99 |
 | recall / autoRecall | >= 0.984 / 0.814 | >= 0.984 / 0.813 |
 | ambiguous units auto-matched | 0 | 0 |

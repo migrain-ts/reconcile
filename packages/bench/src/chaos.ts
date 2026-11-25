@@ -175,7 +175,10 @@ function spawnWorker(dbUrl: string, extraEnv: Record<string, string> = {}, onLog
   };
   createInterface({ input: child.stdout! }).on('line', onLine);
   createInterface({ input: child.stderr! }).on('line', onLine);
-  return { child, logs, killed: false };
+  const w = { child, logs, killed: false };
+  liveWorkers.add(w);
+  child.once('exit', () => liveWorkers.delete(w));
+  return w;
 }
 
 /** The run ended before `killAfterMs`: nothing was killed. Carries the run's timeline for a retry. */
@@ -192,14 +195,22 @@ export class KillNotFiredError extends Error {
 /** pid of every worker child spawned by this process (leak check). */
 export const spawnedPids = new Set<number>();
 
+/** Workers of this process not yet exited (benchmark signal handler: stopAllWorkers). */
+const liveWorkers = new Set<Worker>();
+
+/** Stops every still-running worker child (SIGTERM, SIGKILL after `killAfterMs`); never throws. */
+export async function stopAllWorkers(killAfterMs = 10_000): Promise<void> {
+  await Promise.all([...liveWorkers].map((w) => stopWorker(w, killAfterMs)));
+}
+
 const alive = (c: ChildProcess): boolean => c.exitCode === null && c.signalCode === null;
 
 /** SIGTERM (graceful), SIGKILL after 10 s; resolves once the process exited. Never throws. */
-export async function stopWorker(w: Worker): Promise<void> {
+export async function stopWorker(w: Worker, killAfterMs = 10_000): Promise<void> {
   if (!alive(w.child)) return;
   const exited = once(w.child, 'exit').catch(() => {});
   w.child.kill('SIGTERM');
-  const t = setTimeout(() => w.child.kill('SIGKILL'), 10_000);
+  const t = setTimeout(() => w.child.kill('SIGKILL'), killAfterMs);
   await exited;
   clearTimeout(t);
 }

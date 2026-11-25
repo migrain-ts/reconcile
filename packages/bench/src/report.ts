@@ -230,7 +230,7 @@ export function renderMarkdown(r: BenchResult): string {
       '',
       mdTable(['measure', 'value'], [
         ['total wall time (worker spawn -> run completed)', fmtMs(r.run.totalWallMs)],
-        ['import wall time (both files, concurrent jobs)', fmtMs(r.import.wallMs)],
+        ['import wall time (pipeline start, incl. campaign + import registration with sha256 and worker start-up, -> last import done)', fmtMs(r.import.wallMs)],
         ['import throughput overall', `${fmtInt(r.import.overallRowsPerSec)} rows/s`],
         ['startRun (product ANALYZE + plan + enqueue)', fmtMs(r.run.startRunMs)],
         ['run wall time (startRun -> completed)', fmtMs(r.run.runWallMs)],
@@ -266,7 +266,7 @@ export function renderMarkdown(r: BenchResult): string {
       '',
       '## Memory (peak RSS, sampled every 500 ms with `ps -o rss=`)',
       '',
-      mdTable(['process', 'pid', 'peak RSS', 'peak by job kind running'], r.memory.processes.map((p) => [p.role, p.pid, `${p.peakRssMb.toFixed(0)} MB`, Object.entries(p.peakByKind).map(([k, v]) => `${k} ${v.toFixed(0)}`).join(', ') || '-'])),
+      mdTable(['process', 'pid', 'peak RSS', 'peak while a job of that kind ran in any process (upper bound: the tag is global, not per process)'], r.memory.processes.map((p) => [p.role, p.pid, `${p.peakRssMb.toFixed(0)} MB`, Object.entries(p.peakByKind).map(([k, v]) => `${k} ${v.toFixed(0)}`).join(', ') || '-'])),
       '',
       `Postgres: peak ${r.memory.postgresPeakMb === null ? 'not measured' : `${r.memory.postgresPeakMb.toFixed(0)} MB`} (${r.memory.postgresSource}). ${r.memory.samples} samples.`,
     );

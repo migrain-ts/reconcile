@@ -1,6 +1,15 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
 import { describe, expect, it } from 'vitest';
-import { benchTotal, parseBenchArgs, parseDockerMem, redactUrl, DEFAULT_CONTAINER, DEFAULT_DB_URL } from './benchmark.js';
-import { checkBudgets, formatBudgetTable, type BudgetMetrics, type Budgets } from './budgets.js';
+import { benchTotal, parseBenchArgs, parseDockerMem, redactUrl, signalCleanup, DEFAULT_CONTAINER, DEFAULT_DB_URL } from './benchmark.js';
+import { readFileSync } from 'node:fs';
+import { budgetMetrics, checkBudgets, formatBudgetTable, type BudgetMetrics, type Budgets } from './budgets.js';
 import { parseContainerLimits, parseDiskutil, parseDockerInfo } from './hardware.js';
 import { extrapolate, fmtBytes, fmtMs, renderMarkdown, summarizePasses, trimPlan, type BenchResult } from './report.js';
 
@@ -144,5 +153,104 @@ describe('budgets', () => {
 
   it('returns null for a size without budgets (10m before Task 23)', () => {
     expect(checkBudgets(good, budgets, '10m')).toBeNull();
+  });
+});
+
+describe('signal handling', () => {
+  it('signalCleanup attempts every step even when one fails', async () => {
+    const done: string[] = [];
+    const err = console.error;
+    console.error = () => {};
+    try {
+      await signalCleanup({
+        stopSamplers: () => {
+          done.push('samplers');
+          throw new Error('x');
+        },
+        stopWorkers: async () => {
+          done.push('workers');
+          throw new Error('y');
+        },
+        dropDb: async () => {
+          done.push('db');
+        },
+      });
+    } finally {
+      console.error = err;
+    }
+    expect(done).toEqual(['samplers', 'workers', 'db']);
+  });
+
+  it('SIGTERM to the harness: exit 143, no worker child left, bench database dropped', async () => {
+    const url = process.env.RECONCILE_TEST_PG_URL!;
+    const out = await mkdtemp(join(tmpdir(), 'bench-sig-'));
+    const child = spawn(process.execPath, ['--import', 'tsx', 'src/benchmark.ts', '--size', '100k', '--workers', '2', '--database-url', url, '--out-dir', out], {
+      cwd: fileURLToPath(new URL('../', import.meta.url)),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const pids: number[] = [];
+    const lines: string[] = [];
+    const spawned = new Promise<void>((resolve) => {
+      createInterface({ input: child.stdout! }).on('line', (l) => {
+        lines.push(l);
+        const m = /worker spawned pid (\d+)/.exec(l);
+        if (m) pids.push(Number(m[1]));
+        if (pids.length === 2) resolve();
+      });
+    });
+    createInterface({ input: child.stderr! }).on('line', (l) => lines.push(l));
+    const exited = once(child, 'exit');
+    try {
+      await Promise.race([spawned, exited.then(() => { throw new Error(`harness exited early: ${lines.join('\n')}`); })]);
+      await new Promise((r) => setTimeout(r, 1500)); // workers started, imports running
+      child.kill('SIGTERM');
+      const [code] = await exited;
+      expect(code).toBe(143);
+      const aliveAfter = pids.filter((pid) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      expect(aliveAfter).toEqual([]);
+      const c = new pg.Client({ connectionString: url });
+      await c.connect();
+      const { rows } = await c.query(`SELECT datname FROM pg_database WHERE datname LIKE 'bench\\_%'`);
+      await c.end();
+      expect(rows).toEqual([]);
+    } finally {
+      if (child.exitCode === null) child.kill('SIGKILL');
+      for (const pid of pids) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          /* already gone */
+        }
+      }
+      await rm(out, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+describe('committed budgets (packages/bench/budgets.json)', () => {
+  const root = new URL('../../../', import.meta.url);
+  const budgets: Budgets = JSON.parse(readFileSync(new URL('packages/bench/budgets.json', root), 'utf8'));
+  const report = (f: string): BenchResult => JSON.parse(readFileSync(new URL(`docs/benchmarks/${f}`, root), 'utf8'));
+
+  it('every budget cites its source (measured value, report, margin rule)', () => {
+    expect(budgets.workerRssCapSource).toMatch(/\.json/);
+    for (const [size, b] of Object.entries(budgets.sizes)) {
+      const keys = Object.keys(b).filter((k) => k !== 'sources');
+      expect(Object.keys(b.sources ?? {}).sort(), size).toEqual(keys.sort());
+    }
+  });
+
+  it('pass on the committed official reports', () => {
+    for (const [size, f] of [['100k', '2026-11-25-100k.json'], ['1m', '2026-11-25-1m.json']] as const) {
+      const rows = checkBudgets(budgetMetrics(report(f)), budgets, size)!;
+      expect(rows.filter((r) => !r.ok), `${size}: ${formatBudgetTable(rows)}`).toEqual([]);
+    }
   });
 });

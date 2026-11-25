@@ -10,8 +10,8 @@ From a clean checkout (Node 22+, pnpm, Docker):
 ```sh
 pnpm install
 docker compose up -d postgres-bench      # Postgres 17, config/postgres-bench.conf, 127.0.0.1:55432
-pnpm bench --size 100k                    # ~20 s
-pnpm bench --size 1m                      # ~1.5-2 min
+pnpm bench --size 100k                    # ~20 s in all (run ~7 s + dataset generation, accuracy, EXPLAIN)
+pnpm bench --size 1m                      # ~1.5-2 min in all (run ~60 s + generation, accuracy, EXPLAIN)
 pnpm bench --size 1m --assert-budgets     # exit 1 + a FAIL table if a budget of budgets.json is exceeded
 docker compose stop postgres-bench
 ```
@@ -67,3 +67,5 @@ The 10M line of a report is a LINEAR extrapolation, never a measurement.
 - Not measured: per-statement CPU inside Postgres, I/O wait, disk throughput of the Docker VM; the
   worker's Prometheus metrics (the harness reads logs and DB state instead).
 - Sweep runs (`docs/benchmarks/sweep/`) are single executions: expect a few percent of noise.
+- The sweep and native-Postgres reports (`sweep/`, `*-native-pg18.*`) were produced before the harness was committed: their git SHA is 68d8640 marked dirty (that SHA + the harness of 25ab026). The official 100k/1m reports record a clean e3b02ef.
+- Budgets (`packages/bench/budgets.json`) cite, per value, the measured figure, the committed report(s) and the margin rule; `benchmark.test.ts` checks that they pass on the committed official reports.
