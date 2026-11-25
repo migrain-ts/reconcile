@@ -62,6 +62,8 @@ export interface PhaseWindow {
 export interface Timeline {
   phases: Record<string, PhaseWindow>;
   runStartedAt: number | null;
+  /** duration of the startRun call (product ANALYZE transactions + run/job insert), ms. */
+  startRunMs: number | null;
   end: number | null;
 }
 
@@ -117,6 +119,14 @@ export interface PipelineOptions {
   timeoutMs?: number;
   /** Extra worker env on top of WORKER_ENV (e.g. CHAOS_HOOK_ENV). */
   workerEnv?: Record<string, string>;
+  /** Worker processes started at once (default 1; killAfterMs needs 1). Benchmark only. */
+  workers?: number;
+  /** Every parsed JSON log line of every worker (benchmark: per-job durations). */
+  onLog?: (line: Record<string, unknown>) => void;
+  /** Called with each worker pid right after its spawn (benchmark: RSS sampling). */
+  onSpawn?: (pid: number) => void;
+  /** Read the complete snapshot at the end (default true; the benchmark skips it). */
+  snapshot?: boolean;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -133,7 +143,7 @@ interface Worker {
   killed: boolean;
 }
 
-function spawnWorker(dbUrl: string, extraEnv: Record<string, string> = {}): Worker {
+function spawnWorker(dbUrl: string, extraEnv: Record<string, string> = {}, onLog?: (line: Record<string, unknown>) => void): Worker {
   const env: NodeJS.ProcessEnv = { ...process.env, ...WORKER_ENV, ...extraEnv, DATABASE_URL: dbUrl };
   delete env.OTEL_EXPORTER_OTLP_ENDPOINT;
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/main.ts'], {
@@ -151,6 +161,7 @@ function spawnWorker(dbUrl: string, extraEnv: Record<string, string> = {}): Work
     } catch {
       /* not JSON (e.g. a stack trace on stderr) */
     }
+    if (o && onLog) onLog(o as Record<string, unknown>);
     if (o?.msg === 'job failed') {
       logs.jobFailed++;
       if (/23505|duplicate key/.test(String(o.err))) logs.duplicateKeyRetries++;
@@ -218,7 +229,12 @@ export async function runPipeline(opts: PipelineOptions): Promise<PipelineResult
       await enqueue(pool, [{ runId: null, campaignId, kind: 'import', phase: 0, params: { importId } }]);
     }
 
-    const timeline: Timeline = { phases: Object.fromEntries(KINDS.map((k) => [k, { start: null, end: null }])), runStartedAt: null, end: null };
+    const timeline: Timeline = {
+      phases: Object.fromEntries(KINDS.map((k) => [k, { start: null, end: null }])),
+      runStartedAt: null,
+      startRunMs: null,
+      end: null,
+    };
     let kill: KillEvidence | null = null;
     let runId: string | null = null;
     let runStatus = 'running';
@@ -226,12 +242,21 @@ export async function runPipeline(opts: PipelineOptions): Promise<PipelineResult
     const deadline = opts.timeoutMs ?? 8 * 60_000;
     const t0 = performance.now();
     const now = (): number => Math.round(performance.now() - t0);
-    workers.push(spawnWorker(opts.dbUrl, opts.workerEnv));
+    const nWorkers = opts.workers ?? 1;
+    if (nWorkers > 1 && opts.killAfterMs !== undefined) throw new Error('killAfterMs needs a single worker');
+    const spawnOne = (): void => {
+      const w = spawnWorker(opts.dbUrl, opts.workerEnv, opts.onLog);
+      workers.push(w);
+      if (w.child.pid !== undefined) opts.onSpawn?.(w.child.pid);
+    };
+    for (let i = 0; i < nWorkers; i++) spawnOne();
 
     for (;;) {
       const w = workers[workers.length - 1]!;
-      if (!alive(w.child) && !w.killed) {
-        throw new Error(`worker exited unexpectedly (code ${w.child.exitCode}): ${w.logs.tail.join('\n')}`);
+      for (const x of workers) {
+        if (!alive(x.child) && !x.killed) {
+          throw new Error(`worker exited unexpectedly (code ${x.child.exitCode}): ${x.logs.tail.join('\n')}`);
+        }
       }
       if (now() > deadline) throw new Error(`run not finished after ${deadline} ms: ${JSON.stringify(timeline)}`);
 
@@ -255,7 +280,7 @@ export async function runPipeline(opts: PipelineOptions): Promise<PipelineResult
           runningJobs: jobs.rows.map((r) => ({ id: r.id, kind: r.kind, attempts: r.attempts, leaseLive: r.lease_live, committedMatches: r.committed })),
           imports: imps.rows.map((r) => ({ side: r.side, status: r.status, rowsCommitted: Number(r.rows_committed), totalRows: totals[r.side]! })),
         };
-        workers.push(spawnWorker(opts.dbUrl, opts.workerEnv));
+        spawnOne();
         continue;
       }
 
@@ -277,7 +302,9 @@ export async function runPipeline(opts: PipelineOptions): Promise<PipelineResult
         if (imps.rows.some((r) => r.status === 'failed')) throw new Error(`an import failed: ${w.logs.tail.join('\n')}`);
         if (imps.rows.every((r) => r.status === 'done')) {
           await markImportsDone(pool, campaignId);
+          const s0 = performance.now();
           runId = (await startRun(pool, campaignId)).runId;
+          timeline.startRunMs = Math.round(performance.now() - s0);
           timeline.runStartedAt = now();
         }
       } else {
@@ -326,7 +353,7 @@ export async function runPipeline(opts: PipelineOptions): Promise<PipelineResult
         killedJobsFinal: fin.rows.map((r) => ({ id: r.id, kind: r.kind, status: r.status, attempts: r.attempts })),
       },
       logs,
-      snapshot: await snapshot(pool, campaignId, runId!),
+      snapshot: opts.snapshot === false ? { matches: [], anomalies: [], stats: {}, counts: {} } : await snapshot(pool, campaignId, runId!),
     };
   } finally {
     await Promise.all(workers.map(stopWorker));

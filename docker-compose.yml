@@ -14,6 +14,30 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+  # Benchmark only (Task 19): dedicated Postgres 17 with the versioned config, its own volume and
+  # host port (127.0.0.1:55432 by default), so a benchmark never touches the dev database. Opt-in
+  # profile: `docker compose up -d postgres-bench` (naming the service enables its profile).
+  postgres-bench:
+    image: postgres:17
+    profiles: ["bench"]
+    container_name: reconcile-postgres-bench
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgres-bench.conf"]
+    ports:
+      - "127.0.0.1:${POSTGRES_BENCH_PORT:-55432}:5432"
+    environment:
+      POSTGRES_DB: reconcile
+      POSTGRES_USER: reconcile
+      POSTGRES_PASSWORD: reconcile
+    # parallel query workers use /dev/shm (Docker's default 64 MB is too small for parallel hashes)
+    shm_size: 1g
+    volumes:
+      - ./config/postgres-bench.conf:/etc/postgresql/postgres-bench.conf:ro
+      - pgbench-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U reconcile -d reconcile"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
   # Scrapes the API and the worker, which run on the host (see observability/prometheus.yml).
   prometheus:
     image: prom/prometheus:v3.5.0
@@ -41,3 +65,4 @@ services:
       - prometheus
 volumes:
   pgdata:
+  pgbench-data:

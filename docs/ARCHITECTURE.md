@@ -196,6 +196,48 @@ Totals: 34 674 `auto` matches (pass 1 + pass 2), precision 1.0000; 7 200 `propos
 
 Run: `pnpm --filter @reconcile/bench test -- accuracy chaos` (needs Docker for the testcontainer; ~70 s with both files).
 
+### bench / benchmark (`src/benchmark.ts`, `src/hardware.ts`, `src/report.ts`, `src/budgets.ts`, `budgets.json`)
+
+`pnpm bench --size 100k|1m|10m [--per-side] [--workers N] [--concurrency M] [--seed S] [--assert-budgets] [--database-url URL] [--keep-db] [--pg-container NAME|none] [--out-dir DIR] [--tag T]` (root script -> `pnpm --filter @reconcile/bench bench` -> `tsx src/benchmark.ts`, R16). How to run and read it: `docs/benchmarks/README.md`.
+- Sizes: `--size` is the TOTAL over both files, as in the accuracy/chaos tests (100k = 51 704 ledger + 48 296 bank rows). `--per-side`: generator total = 2.1 x size (both files reach the size with the default mix; same rule as the generator CLI's `10m-per-side` = 21M). The dataset is generated once into `packages/bench/.bench-data/<size>-seed<S>` (`meta.json` records seed/total) and reused.
+- Postgres under test: compose service `postgres-bench` (profile `bench`, container `reconcile-postgres-bench`, `postgres:17`, `127.0.0.1:${POSTGRES_BENCH_PORT:-55432}`, its own volume, `shm_size 1g`, `config/postgres-bench.conf` mounted as `config_file`), or any `--database-url`. The harness creates a fresh `bench_<size>_<ms>` database on that server, migrates it, and drops it at the end unless `--keep-db`.
+- R33, product path only: indexes of 001-006 present during the COPY, the product's ANALYZE in `startRun`, no bench-only DROP INDEX / ANALYZE / VACUUM / unlogged table / `fsync=off` / `synchronous_commit=off`. This supersedes the "build the indexes after the load, then VACUUM ANALYZE" notes of pass 1, pass 2 and the API listings above (written before the decision): those remain informational only. The only non-default Postgres settings are memory and checkpoint spacing, each justified in `config/postgres-bench.conf` (shared_buffers 1GB, effective_cache_size 3GB, work_mem 32MB, maintenance_work_mem 512MB, max_wal_size 8GB, min_wal_size 1GB, checkpoint_timeout 15min). No load-then-index variant was run.
+- Driving: `runPipeline` (chaos.ts) with `workers` processes started at once, `onLog` (every parsed JSON log line), `onSpawn` (pids), `snapshot: false`; `timeline.startRunMs` = the startRun call. Worker env = product defaults (lease 60 s, poll 500 ms, `IMPORT_BATCH_SIZE` 20000, metrics endpoint off) except `WORKER_CONCURRENCY`. Defaults 4 processes x 1 slot (sweep below).
+- Measures (sources): per-job duration = the handler's own `ms` in the worker log line `<kind> done` (`totalMs` for finalize) with its pino `time`; import per side = harness job sampler (250 ms, first poll `running` -> first poll `done`); WAL = `pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')` in the same sampler (whole server); RSS = `ps -o rss=` of each worker and `process.memoryUsage()` of the harness every 500 ms, tagged with the job kinds running; Postgres memory = `docker stats` MemUsage (cgroup, page cache included; not measured for a non-Docker server); sizes from `pg_database_size` / `pg_table_size` / `pg_relation_size`; accuracy = `evaluateAccuracy`; host 1-min load average before/after. `jobs` has no start/end columns, hence the logs. Hot-query plans after the run with real parameters: pass jobs (slowest of each kind) are REPLAYED inside a rolled-back transaction under `PASS_SETTINGS` (own matches/anomalies deleted first, as the job does), the worker's SQL constants being loaded at runtime by path (`apps/worker/src/passes/*.ts`, no package dependency, as for the worker main); API read models through a proxy pool that EXPLAINs every statement they issue. `captureHardware()` = `{ cpu, cores, ramGb, disk, postgresVersion, dockerLimits, pgSettings }` from `os`, `diskutil`/`statfs`, `SHOW server_version`, `pg_settings` (source not default/override + key sizing ones), `docker info`/`inspect`; every command is best effort (`tryExec` -> null). Pure parts unit-tested (`benchmark.test.ts`).
+- Reports: `docs/benchmarks/<date>-<size>[-per-side][-<tag>].md` + `.json`, rewritten after each stage (PARTIAL banner until complete).
+
+Baseline 1M (2026-11-25, `docs/benchmarks/2026-11-25-1m.md`; Apple M1 Max 10 cores, 32 GB, Postgres 17.11 in Docker Desktop VM 10 CPUs / 6.28 GiB shared with ~20 unrelated containers, host load average 10-15 during the measurements):
+
+| measure | 1M (4 x 1) | 100k (4 x 1) |
+|---|---|---|
+| total wall time (spawn -> run completed) | 62.2 s (other 4 x 1 runs: 55.6, 57.6 s) | 7.8 s |
+| import (both files concurrently, all indexes) | 15.2 s, 65 941 rows/s | 2.3 s, 43 706 rows/s |
+| startRun (ANALYZE + months + plan) | 553 ms (ANALYZE alone 290 ms, months DISTINCT 242 ms: seq scan of the campaign) | 0.3 s |
+| pass 1 / 2 / 3 / finalize wall window | 3.4 s / 2.2 s / 31.5 s / 9.7 s | 0.65 / 0.59 / 3.0 / 0.9 s |
+| pass 3 median / max job | 4.7 s / 7.1 s | 338 / 412 ms |
+| peak RSS per worker process | 163-241 MB (241 during import; while pass 3 ran: max 196 MB) | 168 MB |
+| database | 683 MB = 716 B per transaction (`transactions` heap 201 B/row + its 4 indexes 257 B/row) | 80.3 MB |
+| accuracy | autoPrecision 1.0000, recall 0.98524, autoRecall 0.81315, proposedPrecision 0.9999, ambiguousAutoMatched 0 | 1.0000 / 0.98402 / 0.81482 |
+
+- Pass 3 dominates (half of the wall time; CPU-bound TypeScript: a profile of one 1M month job, run alone, 3.6 s: `trigrams` 41%, other `score.ts` code ~20%, i.e. `scoreCandidate` on every candidate pair) and grows faster than the data: sum of pass-3 job durations 8.3 s at 100k -> 121 s at 1M (x14.6 for x10 rows), because the candidates per ledger (banks of the window within `amountBound`) grow with the density. Not fixed (the remedy, e.g. caching trigrams per row or blocking on tokens, changes the engine): input for Task 23.
+- Worker sweep at 1M (after the refreshRunStatus fix, `docs/benchmarks/sweep/`; one run each, noisy host): 1 x 4 143.6 s, 2 x 2 80.4 s, 4 x 1 57.6 s, 4 x 2 64.5 s, 6 x 1 54.2 s, 8 x 1 59.5 s. Slots of one process share one Node thread, so CPU-bound pass-3 jobs of one process serialize; processes scale until the 10 cores (shared with Postgres) saturate around 4-6. Before the fix (`sweep/pre-fix/`): 1 x 4 102.8 s, 2 x 2 73.5 s, 4 x 1 123.1 s (one pass-3 job 45 s), 4 x 2 71.9 s, 6 x 1 558.5 s, 8 x 1 491.7 s (lock convoy, see `refreshRunStatus`).
+- Docker vs native (same config file, same dataset, back to back): Docker 62.2 / 55.6 s vs native Homebrew Postgres **18.4** (the only native server on the machine; not 17) 54.0 / 53.4 s; import 66-72k vs 75-80k rows/s; passes within noise (pass 3 is Node-bound). At 1M everything fits in RAM and Docker costs <= ~10%.
+- Finalize at 1M: one 9.7 s transaction inserting 202 642 anomalies (132 322 orphans), 115 MB of WAL; steps residue 2.5 s, duplicate sorts 3.7 s, orphans 1.4 s (FK trigger `anomalies_campaign_id_fkey` 363 ms of the 1.27 s orphan insert in the replay), match diffs 1.3 s.
+- Results at 1M: duplicate anomalies 10 072 = the 10 072 truth copies; orphans 67 840 ledger / 64 482 bank for 54 848 / 54 862 truth orphans (extras = ambiguous units and missed fuzzyLabel pairs, as at 20k). New at 1M density: 6 incorrect `proposed` pass-3 matches (5 touching orphan rows, oneToMany recall 0.9994): proposals, never auto.
+- 10M (LINEAR extrapolation from 1M, not measured): database ~7.2 GB (`transactions` + indexes ~4.6 GB); the hot set no longer fits the 6.28 GiB Docker VM (~2.4 GB available next to the other containers), so Task 23 needs the Docker memory limit raised (>= 12-16 GB) or a native Postgres on the 32 GB host. Duration: pass 3 alone ~x15 per x10 rows -> ~30 min of pass-3 job time, ~7-8 min wall with 4 processes, total ~15-20 min if I/O stays in RAM.
+
+Budgets (`budgets.json`, `--assert-budgets`: exit 1 and a FAIL table on any violation; `checkBudgets` unit-tested). Valid for the hardware profile recorded in the file and the default 4 x 1 workers. Rule: time = max measured x 1.5 rounded up; import floor = min measured / 1.5 rounded down to 1 000; RSS = max measured x 1.3 rounded up to 10 MB; accuracy = Task 18 frozen floors, or the measured value rounded down to 3 decimals when lower at that size. No 10M budget (spec: Task 23).
+
+| budget | 100k | 1m |
+|---|---|---|
+| total wall time | <= 12 s (120 s per million rows: fixed start-up dominates) | <= 94 s (94 s per million rows) |
+| import throughput | >= 29 000 rows/s | >= 43 000 rows/s |
+| peak RSS of any worker process | <= 270 MB | <= 320 MB |
+| worker RSS hard cap, any size (spec §5.7) | <= 360 MB | <= 360 MB |
+| autoPrecision | >= 0.99 | >= 0.99 |
+| recall / autoRecall | >= 0.984 / 0.814 | >= 0.984 / 0.813 |
+| ambiguous units auto-matched | 0 | 0 |
+
 ## apps/api
 
 Fastify 5 HTTP API. `buildServer(deps: { pool, uploadDir, maxUploadBytes?, progressPollMs?, progressPingMs? }, opts?: { logger, corsOrigin })` (`src/server.ts`) registers the route plugins of `src/routes/*.ts`. Routes are thin: the read-model SQL (`matchesPage`, `transactionsPage` + `MATCHED_SQL`, `anomaliesPage`, `runProgress`) lives in `packages/db/src/readmodels.ts`, the import retry/delete in `packages/db/src/imports.ts`, the import row insert in `registerImportRow` (ingest, shared with `registerImport`). Every route has zod schemas (`fastify-type-provider-zod` 7, zod 4) for params, query, body and response; the OpenAPI document is generated from them (`@fastify/swagger`), UI at `/docs`, JSON at `/docs/json`. The API never imports worker code: it only enqueues jobs (R12: `@reconcile/worker` is a devDependency, used by the tests to run the jobs inline).
@@ -395,7 +437,7 @@ Ground truth (bench 20k, seed 7, passes 1 -> 2 -> 3 -> finalize through the regi
 
 ## Infrastructure (Docker Compose)
 
-Host ports are overridable via env vars: `POSTGRES_PORT` (default 5432), `PROMETHEUS_PORT` (default 9090), `GRAFANA_PORT` (default **3001**: 3000 is the API's default port; deviation from the plan's `:3000`). Images pinned: `postgres:17`, `prom/prometheus:v3.5.0`, `grafana/grafana:12.2.0`.
+Host ports are overridable via env vars: `POSTGRES_PORT` (default 5432), `PROMETHEUS_PORT` (default 9090), `GRAFANA_PORT` (default **3001**: 3000 is the API's default port; deviation from the plan's `:3000`). Images pinned: `postgres:17`, `prom/prometheus:v3.5.0`, `grafana/grafana:12.2.0`. Benchmark only: `postgres-bench` (profile `bench`, not started by a plain `docker compose up`; `POSTGRES_BENCH_PORT`, default 55432 on 127.0.0.1; volume `pgbench-data`; see bench / benchmark).
 
 ## Observability
 

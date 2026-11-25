@@ -4,7 +4,8 @@
   "packageManager": "pnpm@10.14.0",
   "scripts": {
     "test": "pnpm -r test",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "bench": "pnpm --filter @reconcile/bench bench"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
