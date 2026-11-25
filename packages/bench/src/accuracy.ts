@@ -53,7 +53,8 @@ const unitKey = (ledger: string[], bank: string[]): string => `${[...ledger].sor
 const ratio = (n: number, d: number): number => (d === 0 ? 1 : n / d);
 
 /**
- * Scores the campaign's active matches (status auto|proposed|validated, active items) against the
+ * Scores the campaign's matches of status auto|proposed|validated (their active items; a match with
+ * no active item is still counted, as incorrect) against the
  * generator truth. Ids are the generator ids (`transactions.external_id`). A match is CORRECT iff
  * its (ledger id set, bank id set) equals a truth unit of a MATCHABLE category; for a `duplicate`
  * unit the copy may stand in for the original of the `exact` unit written just before it.
@@ -83,8 +84,8 @@ export async function evaluateAccuracy(pool: Pool, campaignId: string, truthPath
   const { rows } = await pool.query(
     `SELECT m.id, m.status, t.side, t.external_id
      FROM matches m
-     JOIN match_items mi ON mi.match_id = m.id AND mi.active
-     JOIN transactions t ON t.id = mi.transaction_id
+     LEFT JOIN match_items mi ON mi.match_id = m.id AND mi.active
+     LEFT JOIN transactions t ON t.id = mi.transaction_id
      WHERE m.campaign_id = $1 AND m.status IN ('auto', 'proposed', 'validated')`,
     [campaignId],
   );
@@ -92,7 +93,7 @@ export async function evaluateAccuracy(pool: Pool, campaignId: string, truthPath
   for (const r of rows) {
     let m = matches.get(r.id);
     if (!m) matches.set(r.id, (m = { status: r.status, ledger: [], bank: [] }));
-    (r.side === 'ledger' ? m.ledger : m.bank).push(r.external_id);
+    if (r.side) (r.side === 'ledger' ? m.ledger : m.bank).push(r.external_id); // none: no active item
   }
 
   const cats = new Map<string, { found: Set<number>; autoFound: Set<number>; touching: number; correct: number; autoTouching: number; autoCorrect: number }>();

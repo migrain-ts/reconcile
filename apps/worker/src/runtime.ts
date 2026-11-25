@@ -3,6 +3,7 @@ import { trace, type Tracer } from '@opentelemetry/api';
 import { createLogger, withJobSpan, type Metrics } from '@reconcile/core/observability';
 import * as realQueue from '@reconcile/db';
 import type { Job, JobKind } from '@reconcile/db';
+import { testHookMs } from './passes/sql.js';
 
 /** Queue operations; injectable for tests. */
 export type Queue = Pick<typeof realQueue, 'claimNext' | 'heartbeat' | 'complete' | 'fail' | 'claimableQueuedJobIds'>;
@@ -96,6 +97,10 @@ async function execute(opts: RunWorkerOptions, ctx: JobContext, job: Job): Promi
       count(job.attempts >= maxAttempts ? 'failed' : 'retried');
     }
     if (handled) {
+      // Test-only (chaos test): the handler committed, complete() not yet called: the at-least-once
+      // replay window. Off unless RECONCILE_TEST_HOOKS=1, NODE_ENV=test and the delay are set.
+      const postCommit = testHookMs('RECONCILE_TEST_POST_COMMIT_DELAY_MS');
+      if (postCommit > 0) await new Promise((r) => setTimeout(r, postCommit));
       if (PASS_KINDS.has(job.kind)) metrics?.passDuration.observe({ pass: job.kind }, (performance.now() - t0) / 1000);
       try {
         await complete(pool, job.id, ctx.workerId);

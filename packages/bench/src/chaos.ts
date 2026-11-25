@@ -40,6 +40,17 @@ export const CHAOS_HOOK_ENV: Record<string, string> = {
   RECONCILE_TEST_JOB_DELAY_MS: '100',
 };
 
+/**
+ * Chaos test, 4th kill point only: every job waits 200 ms after its handler returned (pass
+ * transaction committed) and before complete() (apps/worker runtime, same gate), the at-least-once
+ * replay window.
+ */
+export const POST_COMMIT_HOOK_ENV: Record<string, string> = {
+  RECONCILE_TEST_HOOKS: '1',
+  NODE_ENV: 'test',
+  RECONCILE_TEST_POST_COMMIT_DELAY_MS: '200',
+};
+
 const POLL_MS = 20;
 const KINDS = ['import', 'pass1', 'pass2', 'pass3', 'finalize'] as const;
 
@@ -68,7 +79,7 @@ export interface KillEvidence {
   atMs: number;
   pid: number;
   /** jobs the killed worker held (status running, its worker_id) right after its death. */
-  runningJobs: { id: string; kind: string; attempts: number; leaseLive: boolean }[];
+  runningJobs: { id: string; kind: string; attempts: number; leaseLive: boolean; committedMatches: number }[];
   imports: { side: string; status: string; rowsCommitted: number; totalRows: number }[];
 }
 
@@ -130,6 +141,7 @@ function spawnWorker(dbUrl: string, extraEnv: Record<string, string> = {}): Work
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  if (child.pid !== undefined) spawnedPids.add(child.pid);
   const logs: LogStats = { jobFailed: 0, duplicateKeyRetries: 0, leaseLost: 0, importResumedFrom: [], tail: [] };
   const onLine = (line: string): void => {
     if (line === '') return;
@@ -155,6 +167,20 @@ function spawnWorker(dbUrl: string, extraEnv: Record<string, string> = {}): Work
   return { child, logs, killed: false };
 }
 
+/** The run ended before `killAfterMs`: nothing was killed. Carries the run's timeline for a retry. */
+export class KillNotFiredError extends Error {
+  constructor(
+    readonly killAfterMs: number,
+    readonly timeline: Timeline,
+  ) {
+    super(`kill at ${killAfterMs} ms never fired: the run ended first (timeline ${JSON.stringify(timeline)})`);
+    this.name = 'KillNotFiredError';
+  }
+}
+
+/** pid of every worker child spawned by this process (leak check). */
+export const spawnedPids = new Set<number>();
+
 const alive = (c: ChildProcess): boolean => c.exitCode === null && c.signalCode === null;
 
 /** SIGTERM (graceful), SIGKILL after 10 s; resolves once the process exited. Never throws. */
@@ -170,7 +196,7 @@ export async function stopWorker(w: Worker): Promise<void> {
 /**
  * Creates a campaign on `dbUrl`, registers both files of `datasetDir` (csvFr profile) with their
  * `import` jobs, spawns a worker, starts the run once both imports are done (what the API's
- * POST /runs does) and waits for the run to end. With `killAfterMs` the first worker is SIGKILLed at
+ * POST /runs does; startRun ANALYZEs transactions, R31) and waits for the run to end. With `killAfterMs` the first worker is SIGKILLed at
  * that time and a second one is started at once (it reclaims the dead worker's jobs when their
  * leases expire). Every child process is stopped before returning or throwing.
  */
@@ -217,15 +243,16 @@ export async function runPipeline(opts: PipelineOptions): Promise<PipelineResult
         const atMs = now();
         const pid = w.child.pid!;
         const jobs = await pool.query(
-          `SELECT id, kind, attempts, lease_until > now() AS lease_live FROM jobs
-           WHERE campaign_id = $1 AND status = 'running' AND worker_id LIKE $2 ORDER BY id`,
+          `SELECT j.id, j.kind, j.attempts, j.lease_until > now() AS lease_live,
+                  (SELECT count(*) FROM matches m WHERE m.job_id = j.id)::int AS committed
+           FROM jobs j WHERE j.campaign_id = $1 AND j.status = 'running' AND j.worker_id LIKE $2 ORDER BY j.id`,
           [campaignId, `${pid}-%`],
         );
         const imps = await pool.query(`SELECT side, status, rows_committed FROM imports WHERE campaign_id = $1 ORDER BY side`, [campaignId]);
         kill = {
           atMs,
           pid,
-          runningJobs: jobs.rows.map((r) => ({ id: r.id, kind: r.kind, attempts: r.attempts, leaseLive: r.lease_live })),
+          runningJobs: jobs.rows.map((r) => ({ id: r.id, kind: r.kind, attempts: r.attempts, leaseLive: r.lease_live, committedMatches: r.committed })),
           imports: imps.rows.map((r) => ({ side: r.side, status: r.status, rowsCommitted: Number(r.rows_committed), totalRows: totals[r.side]! })),
         };
         workers.push(spawnWorker(opts.dbUrl, opts.workerEnv));
@@ -249,10 +276,6 @@ export async function runPipeline(opts: PipelineOptions): Promise<PipelineResult
         const imps = await pool.query(`SELECT status FROM imports WHERE campaign_id = $1`, [campaignId]);
         if (imps.rows.some((r) => r.status === 'failed')) throw new Error(`an import failed: ${w.logs.tail.join('\n')}`);
         if (imps.rows.every((r) => r.status === 'done')) {
-          // Operator step after a load (see packages/db: "VACUUM ANALYZE after the load"). Without
-          // statistics pass 1/2 run 2-80x slower until autovacuum happens to analyze the table, which
-          // made the phase timeline (and so the chaos kill points) vary by tens of seconds.
-          await pool.query('ANALYZE transactions');
           await markImportsDone(pool, campaignId);
           runId = (await startRun(pool, campaignId)).runId;
           timeline.runStartedAt = now();
@@ -274,6 +297,7 @@ export async function runPipeline(opts: PipelineOptions): Promise<PipelineResult
     }
     const wallMs = now();
     await Promise.all(workers.map(stopWorker));
+    if (opts.killAfterMs !== undefined && !kill) throw new KillNotFiredError(opts.killAfterMs, timeline);
 
     const att = await pool.query(
       `SELECT kind, max(attempts) AS max, count(*) FILTER (WHERE attempts > 1) AS retried FROM jobs WHERE campaign_id = $1 GROUP BY kind`,

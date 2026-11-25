@@ -87,6 +87,28 @@ describe('evaluateAccuracy (definitions)', () => {
     }));
 });
 
+describe('evaluateAccuracy: an auto match without active items', () => {
+  it('is still in the auto denominator, as incorrect', () =>
+    withTestDb(async (pool) => {
+      const dir = await mkdtemp(join(tmpdir(), 'acc-inactive-'));
+      try {
+        const truth = join(dir, 'truth.csv');
+        await writeFile(truth, TRUTH_HEADER + 'L1,B1,exact\nL2,B2,exact\n');
+        const { id: c } = await createCampaign(pool, { name: 'acc' });
+        const ids: Record<string, string> = {};
+        for (const x of ['L1', 'B1', 'L2', 'B2']) ids[x] = await tx(pool, c, x);
+        await match(pool, c, 'auto', [ids.L1!, ids.B1!]);
+        await match(pool, c, 'auto', [ids.L2!, ids.B2!], false);
+        const acc = await evaluateAccuracy(pool, c, truth);
+        expect(acc.autoCount).toBe(2);
+        expect(acc.autoPrecision).toBe(0.5);
+        expect(acc.perCategory.exact).toMatchObject({ found: 1, total: 2 });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }));
+});
+
 // Dataset: generateDataset total = 100 000 rows over BOTH files (not per side), fixed seed.
 const SEED = 1;
 const TOTAL = 100_000;

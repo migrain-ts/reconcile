@@ -1,6 +1,6 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import type { ServerResponse } from 'node:http';
-import { inTx, markImportsDone, relaunchCampaign, runProgress, startRunIn, type RunProgress } from '@reconcile/db';
+import { analyzeTransactions, inTx, markImportsDone, relaunchCampaign, runProgress, startRunIn, type RunProgress } from '@reconcile/db';
 import { z } from 'zod';
 import { type Deps, HttpError, idParams, notFound } from '../http.js';
 
@@ -33,6 +33,7 @@ export const runsRoutes: FastifyPluginAsyncZod<Deps> = async (app, { pool, progr
     async (req, reply) => {
       const id = req.params.id;
       await markImportsDone(pool, id); // draft -> ready once every import is done (CampaignNotFoundError -> 404)
+      await analyzeTransactions(pool); // R31: planner statistics before the passes, no lock held
       const out = await inTx(pool, async (c) => {
         await c.query('SELECT 1 FROM campaigns WHERE id = $1 FOR UPDATE', [id]); // serializes with uploads
         const pending = await c.query(`SELECT count(*)::int AS n FROM imports WHERE campaign_id = $1 AND status <> 'done'`, [id]);

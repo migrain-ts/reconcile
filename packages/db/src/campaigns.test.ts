@@ -12,6 +12,8 @@ import {
   transitionCampaign,
 } from './campaigns.js';
 import type { CampaignEvent, CampaignStatus } from './campaigns.js';
+import { claimNext } from './jobs.js';
+import { relaunchCampaign } from './review.js';
 import { withTestDb } from './testing.js';
 
 const STATUSES: CampaignStatus[] = ['draft', 'ready', 'running', 'completed', 'partial', 'failed'];
@@ -243,5 +245,44 @@ describe('campaigns', () => {
         transitionCampaign('completed', 'relaunch'),
       ]);
       await expect(startRun(pool, id)).resolves.toBeDefined();
+    }));
+});
+
+describe('R32: a job failed by lease expiry inside claimNext refreshes its run', () => {
+  /** Makes job `jobId` a dead worker's job: running, attempts at max, lease in the past. */
+  const dead = (pool: Pool, jobId: string) =>
+    pool.query(
+      `UPDATE jobs SET status = 'running', attempts = 3, worker_id = 'dead-0', lease_until = now() - interval '1 second' WHERE id = $1`,
+      [jobId],
+    );
+  const runStatus = async (pool: Pool, runId: string) =>
+    (await pool.query('SELECT status FROM campaign_runs WHERE id = $1', [runId])).rows[0].status;
+  const jobStatus = async (pool: Pool, jobId: string) =>
+    (await pool.query('SELECT status FROM jobs WHERE id = $1', [jobId])).rows[0].status;
+
+  it('last job of the run: run and campaign leave running, a relaunch is allowed', () =>
+    withTestDb(async (pool) => {
+      const id = await readyCampaign(pool);
+      const { runId } = await startRun(pool, id);
+      await setJobs(pool, runId, 'done');
+      const fin = (await pool.query(`SELECT id FROM jobs WHERE run_id = $1 AND kind = 'finalize'`, [runId])).rows[0].id;
+      await dead(pool, fin);
+      expect(await claimNext(pool, 'w', 60, 3)).toBeNull();
+      expect(await jobStatus(pool, fin)).toBe('failed');
+      expect(await runStatus(pool, runId)).toBe('partial');
+      expect(await status(pool, id)).toBe('partial');
+      await expect(relaunchCampaign(pool, id)).resolves.toMatchObject({ runId: expect.any(String) });
+    }));
+
+  it('other jobs of the run still queued: the run stays running', () =>
+    withTestDb(async (pool) => {
+      const id = await readyCampaign(pool);
+      const { runId } = await startRun(pool, id);
+      const first = (await pool.query(`SELECT min(id) AS id FROM jobs WHERE run_id = $1`, [runId])).rows[0].id;
+      await dead(pool, first);
+      expect((await claimNext(pool, 'w', 60, 3))?.kind).toBe('pass1'); // another queued pass1 job
+      expect(await jobStatus(pool, first)).toBe('failed');
+      expect(await runStatus(pool, runId)).toBe('running');
+      expect(await status(pool, id)).toBe('running');
     }));
 });

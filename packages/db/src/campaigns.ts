@@ -107,8 +107,19 @@ export async function markImportsDone(pool: Pool, campaignId: string): Promise<C
   return cur.rows[0].status;
 }
 
+/**
+ * R31: refreshes the planner statistics of `transactions` before a run is started. Without them
+ * (right after a load, before autovacuum) pass 1/2 ran 10-80x slower at 100k. Called by every
+ * run start path (startRun, relaunchCampaign, the API's POST /runs) BEFORE their transaction, so no
+ * lock is held meanwhile. Samples ~30k rows (default statistics target): a few seconds at 10M.
+ */
+export async function analyzeTransactions(pool: Pool): Promise<void> {
+  await pool.query('ANALYZE transactions');
+}
+
 /** Atomic: lock campaign, snapshot rules, create the run, plan and enqueue its jobs. */
 export async function startRun(pool: Pool, campaignId: string): Promise<{ runId: string }> {
+  await analyzeTransactions(pool);
   return inTx(pool, (client) => startRunIn(client, campaignId));
 }
 

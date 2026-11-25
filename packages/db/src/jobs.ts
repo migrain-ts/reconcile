@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { refreshRunStatus } from './campaigns.js';
 
 export type JobKind = 'import' | 'pass1' | 'pass2' | 'pass3' | 'finalize';
 
@@ -47,11 +48,21 @@ export async function claimNext(
   leaseSeconds: number,
   maxAttempts: number,
 ): Promise<Job | null> {
-  await pool.query(
+  const expired = await pool.query(
     `UPDATE jobs SET status = 'failed', error = 'lease expired after max attempts'
-     WHERE status = 'running' AND lease_until < now() AND attempts >= $1`,
+     WHERE status = 'running' AND lease_until < now() AND attempts >= $1
+     RETURNING run_id`,
     [maxAttempts],
   );
+  // R32: no worker slot ends these jobs, so refresh their runs here (else a run whose last job died
+  // this way stays 'running' forever and blocks the campaign). Best effort: never fails the claim.
+  const runIds = [...new Set(expired.rows.map((r) => r.run_id as string | null))].filter((x) => x !== null);
+  const runs = runIds.length ? await pool.query('SELECT id FROM campaign_runs WHERE id = ANY ($1::bigint[])', [runIds]) : { rows: [] };
+  for (const { id: runId } of runs.rows as { id: string }[]) {
+    await refreshRunStatus(pool, runId).catch((e: unknown) =>
+      console.error(`refreshRunStatus(${runId}) after lease expiry failed: ${e instanceof Error ? e.message : String(e)}`),
+    );
+  }
   const { rows } = await pool.query(
     `UPDATE jobs SET status = 'running', worker_id = $1, attempts = attempts + 1,
        lease_until = now() + make_interval(secs => $2), heartbeat_at = now()

@@ -161,6 +161,11 @@ export async function runFinalize({ pool, logger }: JobContext, job: Job): Promi
     await c.query(RUN_STATS_SQL, [job.runId, s.imported, s.matched, s.unmatched, s.matchRate, job.campaignId]);
     return { ...s, orphans };
   });
+  // R31: the run just filled these tables; fresh statistics for the API listings / export plans.
+  // After the commit (ANALYZE needs no transaction); best effort, never fails the job.
+  await timed('analyze', () => pool.query('ANALYZE matches, match_items, anomalies')).catch((e: unknown) =>
+    logger.warn({ err: String(e) }, 'post-run ANALYZE failed'),
+  );
   logger.info({ ...stats, ms, totalMs: Math.round(performance.now() - t0) }, 'finalize done');
   return { orphans: stats.orphans };
 }

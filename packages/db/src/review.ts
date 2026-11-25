@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { CampaignNotFoundError, inTx, RunAlreadyActiveError, startRunIn, transitionCampaign } from './campaigns.js';
+import { analyzeTransactions, CampaignNotFoundError, inTx, RunAlreadyActiveError, startRunIn, transitionCampaign } from './campaigns.js';
 
 export type ReviewErrorCode = 'MATCH_REJECTED' | 'ANOMALY_ALREADY_RESOLVED';
 
@@ -90,6 +90,7 @@ export async function resolveAnomaly(
  * then startRun.
  */
 export async function relaunchCampaign(pool: Pool, campaignId: string): Promise<{ runId: string }> {
+  await analyzeTransactions(pool); // R31, outside the transaction
   return inTx(pool, async (c) => {
     const cur = await c.query('SELECT status FROM campaigns WHERE id = $1 FOR UPDATE', [campaignId]);
     if (!cur.rows[0]) throw new CampaignNotFoundError(campaignId);

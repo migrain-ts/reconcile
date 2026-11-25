@@ -43,15 +43,20 @@ export const notResolvedAnomaly = (type: string, ids: string): string =>
      AND ra.type = ${type} AND ra.transaction_ids = ${ids})`;
 
 /**
- * TEST-ONLY hook (bench chaos test, Task 18): milliseconds inJobTransaction sleeps after the job's
- * body and before COMMIT, so a SIGKILL reliably lands inside a pass job's transaction. 0 (off) unless
- * RECONCILE_TEST_HOOKS=1 AND NODE_ENV=test AND RECONCILE_TEST_JOB_DELAY_MS is a positive integer.
+ * TEST-ONLY hooks (bench chaos test, Task 18): the delay in ms named by env var `name`. 0 (off)
+ * unless RECONCILE_TEST_HOOKS=1 AND NODE_ENV=test AND the variable is a positive integer.
  */
-export function testJobDelayMs(env: NodeJS.ProcessEnv = process.env): number {
+export function testHookMs(name: string, env: NodeJS.ProcessEnv = process.env): number {
   if (env.RECONCILE_TEST_HOOKS !== '1' || env.NODE_ENV !== 'test') return 0;
-  const ms = Number(env.RECONCILE_TEST_JOB_DELAY_MS);
+  const ms = Number(env[name]);
   return Number.isInteger(ms) && ms > 0 ? ms : 0;
 }
+
+/**
+ * Test-only: inJobTransaction sleeps RECONCILE_TEST_JOB_DELAY_MS after the job's body and before
+ * COMMIT, so a SIGKILL reliably lands inside a pass job's transaction.
+ */
+export const testJobDelayMs = (env: NodeJS.ProcessEnv = process.env): number => testHookMs('RECONCILE_TEST_JOB_DELAY_MS', env);
 
 /**
  * Runs `fn` in one job transaction: PASS_SETTINGS, per-job advisory lock (a duplicate run of the

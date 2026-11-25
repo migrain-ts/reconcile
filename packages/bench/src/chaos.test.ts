@@ -1,10 +1,20 @@
-import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withTestDb } from '@reconcile/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CHAOS_HOOK_ENV, diffSnapshots, runChaos, runPipeline, type PipelineResult } from './chaos.js';
+import {
+  CHAOS_HOOK_ENV,
+  KillNotFiredError,
+  POST_COMMIT_HOOK_ENV,
+  diffSnapshots,
+  runChaos,
+  runPipeline,
+  spawnedPids,
+  type KillEvidence,
+  type PipelineResult,
+  type Timeline,
+} from './chaos.js';
 import { defaultMix, generateDataset } from './generate.js';
 
 // Same dataset as accuracy.test.ts: 100 000 rows over both files, seed 1.
@@ -14,10 +24,16 @@ const TOTAL = 100_000;
 let dir = '';
 let reference: PipelineResult;
 
-/** Worker child processes (node --import tsx src/main.ts) still alive. */
-function workerProcesses(): string[] {
-  const out = execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' });
-  return out.split('\n').filter((l) => l.includes('--import tsx src/main.ts'));
+/** Spawned worker pids still alive (signal 0 = existence check). */
+function aliveWorkers(): number[] {
+  return [...spawnedPids].filter((pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 beforeAll(async () => {
@@ -31,17 +47,50 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (dir) await rm(dir, { recursive: true, force: true });
-  expect(workerProcesses()).toEqual([]); // no leaked worker child process
+  expect(spawnedPids.size).toBeGreaterThan(0);
+  expect(aliveWorkers()).toEqual([]); // no leaked worker child process
 });
 
 type Phase = 'import' | 'pass1' | 'pass3';
 
-/** Midpoint of a phase window of a timeline (ms after the first worker child was spawned). */
-function midpoint(r: PipelineResult, phase: Phase): number {
-  const w = r.timeline.phases[phase];
-  if (!w || w.start === null || w.end === null) throw new Error(`timeline has no ${phase} window: ${JSON.stringify(r.timeline)}`);
-  return Math.round((w.start + w.end) / 2);
+function window(t: Timeline, phase: Phase): { start: number; end: number } {
+  const w = t.phases[phase];
+  if (!w || w.start === null || w.end === null) throw new Error(`timeline has no ${phase} window: ${JSON.stringify(t)}`);
+  return { start: w.start, end: w.end };
 }
+const midpoint = (t: Timeline, phase: Phase): number => {
+  const w = window(t, phase);
+  return Math.round((w.start + w.end) / 2);
+};
+
+interface Case {
+  name: string;
+  phase: Phase;
+  env: Record<string, string>;
+  /** First killAfterMs, from the reference timeline. */
+  first: () => number;
+  /** Non-vacuity at the kill: the dead worker was in the intended window. */
+  hit: (k: KillEvidence) => boolean;
+}
+
+const holds = (phase: Phase) => (k: KillEvidence) => k.runningJobs.some((j) => j.kind === phase);
+
+const CASES: Case[] = [
+  // Midpoint of the reference window; with CHAOS_HOOK_ENV the kill lands inside an open job transaction.
+  { name: 'import', phase: 'import', env: CHAOS_HOOK_ENV, first: () => midpoint(reference.timeline, 'import'), hit: holds('import') },
+  { name: 'pass1', phase: 'pass1', env: CHAOS_HOOK_ENV, first: () => midpoint(reference.timeline, 'pass1'), hit: holds('pass1') },
+  { name: 'pass3', phase: 'pass3', env: CHAOS_HOOK_ENV, first: () => midpoint(reference.timeline, 'pass3'), hit: holds('pass3') },
+  // After a pass-1 job COMMITted, before complete(): POST_COMMIT_HOOK_ENV holds every job 200 ms in
+  // that window (pass 1 then lasts ~6-7 s); the reference pass-1 start + 1.5 s is well inside it.
+  // Evidence: a held pass-1 job already has committed matches while it is still `running`.
+  {
+    name: 'pass1 after commit, before complete',
+    phase: 'pass1',
+    env: POST_COMMIT_HOOK_ENV,
+    first: () => window(reference.timeline, 'pass1').start + 1500,
+    hit: (k) => k.runningJobs.some((j) => j.kind === 'pass1' && j.committedMatches > 0),
+  },
+];
 
 const ATTEMPTS = 3;
 
@@ -62,48 +111,57 @@ describe('chaos on the bench dataset (100k rows total, seed 1): SIGKILL a worker
     expect(Object.keys(diffSnapshots(s, changed)).sort()).toEqual(['anomalies', 'matches', 'stats']);
   });
 
-  for (const phase of ['import', 'pass1', 'pass3'] as const) {
-    it(`kill during ${phase}: identical results, run completed`, async () => {
-      // killAfterMs = midpoint of the phase window of the reference run (both runs with
-      // CHAOS_HOOK_ENV: pass jobs hold their transaction 100 ms, so a pass-1 job is almost always
-      // running). Timings still jitter by a few hundred ms on a loaded machine: when the kill
-      // evidence shows the worker held no job of the phase, retry with the midpoint of the window
-      // that chaos run itself observed. Every attempt, hit or miss, must give identical results.
-      let timelineFrom = reference;
+  for (const c of CASES) {
+    it(`kill during ${c.name}: identical results, run completed`, async () => {
+      // Timings jitter by a few hundred ms on a loaded machine: when the evidence shows a miss (or
+      // the run ended before the kill), retry with the midpoint of the window that run itself
+      // observed. Every attempt that killed something must give identical results.
+      let killAfterMs = c.first();
       const misses: string[] = [];
       for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
-        const killAfterMs = midpoint(timelineFrom, phase);
         let hit = false;
         await withTestDb(async (_pool, url) => {
-          const r = await runChaos({ datasetDir: dir, killAfterMs, chaosDbUrl: url, reference, workerEnv: CHAOS_HOOK_ENV });
-          console.log(
-            `CHAOS ${phase} attempt ${attempt}: ${JSON.stringify({ killAfterMs, identical: r.identical, wallMs: r.chaos.wallMs, kill: r.chaos.kill, recovery: r.chaos.recovery, logs: r.chaos.logs, timeline: r.chaos.timeline })}`,
-          );
-          expect(r.chaos.runStatus).toBe('completed');
-          expect(r.diff).toEqual({});
-          expect(r.identical).toBe(true);
-          const k = r.chaos.kill!;
-          // Non-vacuity: the killed worker held a job of the intended phase...
-          hit = k.runningJobs.some((j) => j.kind === phase);
-          if (!hit) {
-            misses.push(
-              `attempt ${attempt}: kill at ${k.atMs} ms held ${JSON.stringify(k.runningJobs.map((j) => j.kind))}; reference ${phase} window ${JSON.stringify(reference.timeline.phases[phase])}, this run's ${JSON.stringify(r.chaos.timeline.phases[phase])}`,
-            );
-            timelineFrom = r.chaos;
+          let r: Awaited<ReturnType<typeof runChaos>>;
+          try {
+            r = await runChaos({ datasetDir: dir, killAfterMs, chaosDbUrl: url, reference, workerEnv: c.env });
+          } catch (e) {
+            if (!(e instanceof KillNotFiredError)) throw e;
+            misses.push(`attempt ${attempt}: ${e.message}`);
+            killAfterMs = midpoint(e.timeline, c.phase);
             return;
           }
-          if (phase === 'import') {
-            // ...a file was mid-way (checkpoint strictly between 0 and its row count) and resumed from it.
-            expect(k.imports.some((i) => i.rowsCommitted > 0 && i.rowsCommitted < i.totalRows), JSON.stringify(k.imports)).toBe(true);
-            expect(r.chaos.logs.importResumedFrom.some((n) => n > 0), 'an import resumed from a non-zero checkpoint').toBe(true);
+          const ch = r.chaos;
+          console.log(
+            `CHAOS ${c.name} attempt ${attempt}: ${JSON.stringify({ killAfterMs, identical: r.identical, wallMs: ch.wallMs, kill: ch.kill, recovery: ch.recovery, logs: ch.logs, timeline: ch.timeline })}`,
+          );
+          expect(ch.runStatus).toBe('completed');
+          expect(r.diff).toEqual({});
+          expect(r.identical).toBe(true);
+          // Expected in these runs: no handler error, no unique violation (a killed transaction rolls
+          // back; a committed one is deleted by job_id before the replay re-inserts), no lease lost
+          // (the survivor's jobs keep their heartbeat; the dead worker cannot log).
+          expect(ch.logs).toMatchObject({ jobFailed: 0, duplicateKeyRetries: 0, leaseLost: 0 });
+          const k = ch.kill!;
+          hit = c.hit(k);
+          if (!hit) {
+            misses.push(
+              `attempt ${attempt}: kill at ${k.atMs} ms held ${JSON.stringify(k.runningJobs)}; reference ${c.phase} window ${JSON.stringify(reference.timeline.phases[c.phase])}, this run's ${JSON.stringify(ch.timeline.phases[c.phase])}`,
+            );
+            killAfterMs = midpoint(ch.timeline, c.phase);
+            return;
           }
-          // ...and its jobs were re-claimed after their lease expired (attempts > 1) and completed.
-          expect(r.chaos.recovery.killedJobsFinal.length).toBeGreaterThan(0);
-          expect(r.chaos.recovery.killedJobsFinal.every((j) => j.status === 'done' && j.attempts > 1)).toBe(true);
+          if (c.phase === 'import') {
+            // A file was mid-way (checkpoint strictly between 0 and its row count) and resumed from it.
+            expect(k.imports.some((i) => i.rowsCommitted > 0 && i.rowsCommitted < i.totalRows), JSON.stringify(k.imports)).toBe(true);
+            expect(ch.logs.importResumedFrom.some((n) => n > 0), 'an import resumed from a non-zero checkpoint').toBe(true);
+          }
+          // The killed jobs were re-claimed after their lease expired (attempts > 1) and completed.
+          expect(ch.recovery.killedJobsFinal.length).toBeGreaterThan(0);
+          expect(ch.recovery.killedJobsFinal.every((j) => j.status === 'done' && j.attempts > 1)).toBe(true);
         });
         if (hit) return;
       }
-      throw new Error(`no kill landed during ${phase} in ${ATTEMPTS} attempts:\n${misses.join('\n')}`);
+      throw new Error(`no kill landed during ${c.name} in ${ATTEMPTS} attempts:\n${misses.join('\n')}`);
     }, 600_000);
   }
 });
