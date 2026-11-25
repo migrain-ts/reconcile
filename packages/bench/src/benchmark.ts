@@ -157,7 +157,8 @@ async function main(): Promise<void> {
     meta: {
       date: new Date().toISOString(),
       gitSha: tryExec('git', ['-C', REPO, 'rev-parse', 'HEAD']) ?? 'unknown',
-      gitDirty: (tryExec('git', ['-C', REPO, 'status', '--porcelain']) ?? '') !== '',
+      // the reports written by the bench itself (docs/benchmarks) do not make the code dirty
+      gitDirty: (tryExec('git', ['-C', REPO, 'status', '--porcelain', '--', '.', ':(exclude)docs/benchmarks']) ?? '') !== '',
       command: `pnpm bench ${process.argv.slice(2).join(' ')}`.trim(),
       node: process.version,
       pnpm: tryExec('pnpm', ['--version']) ?? 'unknown',
