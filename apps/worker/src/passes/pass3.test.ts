@@ -108,7 +108,7 @@ describe('runPass3', () => {
         auto: 1,
         proposed: 1,
         ambiguous: 0,
-        oversizedBlocks: 0, oversizedGroups: 0,
+        oversizedBlocks: 0, oversizedGroups: 0, rows: 4,
       });
       expect(await matches(pool)).toEqual([
         { pass: 3, status: 'auto', kind: 'one_to_one', job_id: '4000', run_id: runId, l: [l], b: [b] },
@@ -129,7 +129,7 @@ describe('runPass3', () => {
         auto: 0,
         proposed: 0,
         ambiguous: 0,
-        oversizedBlocks: 0, oversizedGroups: 0,
+        oversizedBlocks: 0, oversizedGroups: 0, rows: 0,
       });
       expect(await matches(pool)).toEqual([]);
     }));
@@ -144,7 +144,7 @@ describe('runPass3', () => {
         auto: 0,
         proposed: 0,
         ambiguous: 1,
-        oversizedBlocks: 0, oversizedGroups: 0,
+        oversizedBlocks: 0, oversizedGroups: 0, rows: 0,
       });
       expect(await matches(pool)).toEqual([]);
       const a = await anomalies(pool);
@@ -163,7 +163,7 @@ describe('runPass3', () => {
         auto: 0,
         proposed: 0,
         ambiguous: 0,
-        oversizedBlocks: 1, oversizedGroups: 0,
+        oversizedBlocks: 1, oversizedGroups: 0, rows: 0,
       });
       expect(await matches(pool)).toEqual([]);
       const a = await anomalies(pool);
@@ -186,7 +186,7 @@ describe('runPass3', () => {
         auto: 0,
         proposed: 2,
         ambiguous: 0,
-        oversizedBlocks: 0, oversizedGroups: 0,
+        oversizedBlocks: 0, oversizedGroups: 0, rows: 8,
       });
       expect(await matches(pool)).toEqual([
         { pass: 3, status: 'proposed', kind: 'many_to_one', job_id: '4000', run_id: runId, l: ls, b: [b] },
@@ -206,7 +206,7 @@ describe('runPass3', () => {
         auto: 0,
         proposed: 0,
         ambiguous: 1,
-        oversizedBlocks: 0, oversizedGroups: 0,
+        oversizedBlocks: 0, oversizedGroups: 0, rows: 0,
       });
       expect(await matches(pool)).toEqual([]);
       const a = await anomalies(pool);
@@ -232,7 +232,7 @@ describe('runPass3', () => {
           proposed: 1,
           ambiguous: 0,
           oversizedBlocks: 0,
-          oversizedGroups: 0,
+          oversizedGroups: 0, rows: 4,
         });
         expect(await matches(pool)).toEqual([
           { pass: 3, status: 'proposed', kind: 'many_to_one', job_id: '4000', run_id: runId, l: ls, b: [b] },
@@ -260,7 +260,7 @@ describe('runPass3', () => {
           proposed: 1,
           ambiguous: 0,
           oversizedBlocks: 0,
-          oversizedGroups: 0,
+          oversizedGroups: 0, rows: 4,
         });
         expect(await matches(pool)).toEqual([
           { pass: 3, status: 'proposed', kind: 'many_to_one', job_id: '4000', run_id: runId, l: ls, b: [b1] },
@@ -300,7 +300,7 @@ describe('runPass3', () => {
         proposed: 0,
         ambiguous: 0,
         oversizedBlocks: 0,
-        oversizedGroups: 1,
+        oversizedGroups: 1, rows: 0,
       });
       expect(await matches(pool)).toEqual([]);
       const a = await anomalies(pool);
@@ -403,7 +403,7 @@ describe('runPass3', () => {
         a: await anomalies(pool),
       });
       const first = await runPass3(ctx(pool), job(runId, campaignId, FEB));
-      expect(first).toEqual({ auto: 0, proposed: 4, ambiguous: 1, oversizedBlocks: 0, oversizedGroups: 0 });
+      expect(first).toEqual({ auto: 0, proposed: 4, ambiguous: 1, oversizedBlocks: 0, oversizedGroups: 0, rows: 8 });
       const s1 = await snap();
       expect(s1.m).toHaveLength(10);
       expect(s1.a).toHaveLength(1);

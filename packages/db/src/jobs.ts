@@ -120,3 +120,22 @@ export async function fail(
     [jobId, workerId, error, maxAttempts],
   );
 }
+
+/**
+ * Age in seconds of the oldest queued job that claimNext could take now (same phase-barrier
+ * predicate), 0 when there is none. Measured from `created_at` (enqueue time). One statement:
+ * the queued rows are read through `jobs_claim_idx` (status prefix), the barrier probes use
+ * `jobs_run_idx`.
+ */
+export const QUEUE_LAG_SQL = `
+SELECT coalesce(extract(epoch FROM now() - min(j.created_at)), 0)::float8 AS lag
+FROM jobs j
+WHERE j.status = 'queued'
+  AND (j.run_id IS NULL OR NOT EXISTS (
+    SELECT 1 FROM jobs b
+    WHERE b.run_id = j.run_id AND b.phase < j.phase AND b.status IN ('queued', 'running')))`;
+
+export async function queueLagSeconds(db: Pool | PoolClient): Promise<number> {
+  const { rows } = await db.query(QUEUE_LAG_SQL);
+  return Number(rows[0].lag);
+}

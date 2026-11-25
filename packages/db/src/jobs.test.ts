@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
-import { claimNext, complete, enqueue, fail, heartbeat } from './jobs.js';
+import { claimNext, complete, enqueue, fail, heartbeat, QUEUE_LAG_SQL, queueLagSeconds } from './jobs.js';
 import type { NewJob } from './jobs.js';
 import { withTestDb } from './testing.js';
 
@@ -170,5 +170,24 @@ describe('jobs queue', () => {
       await fail(pool, b!.id, 'w1', 'e2', 2);
       r = await row(pool, a!.id);
       expect(r).toMatchObject({ status: 'failed', error: 'e2' });
+    }));
+
+  it('queue lag: oldest claimable queued job, index-served among many finished jobs', () =>
+    withTestDb(async (pool) => {
+      expect(await queueLagSeconds(pool)).toBe(0);
+      // 20k finished jobs of 400 runs, 40 queued.
+      await pool.query(
+        `INSERT INTO jobs (run_id, campaign_id, kind, phase, status, created_at)
+         SELECT g % 400, 1, 'pass1', 1, 'done', now() - interval '2 hours' FROM generate_series(1, 20000) g`,
+      );
+      await enqueue(pool, Array.from({ length: 40 }, (_, i) => job({ runId: String(1000 + i), phase: 1 })));
+      await pool.query(`UPDATE jobs SET created_at = now() - interval '30 seconds' WHERE status = 'queued'`);
+      await pool.query('ANALYZE jobs');
+      const lag = await queueLagSeconds(pool);
+      expect(lag).toBeGreaterThanOrEqual(30);
+      expect(lag).toBeLessThan(60);
+      const plan = (await pool.query(`EXPLAIN ${QUEUE_LAG_SQL}`)).rows.map((r) => r['QUERY PLAN']).join('\n');
+      expect(plan).toMatch(/Index Scan using jobs_claim_idx on jobs j|Bitmap Index Scan on jobs_claim_idx/);
+      expect(plan).not.toMatch(/Seq Scan/);
     }));
 });

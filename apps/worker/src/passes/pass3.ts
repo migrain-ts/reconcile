@@ -183,6 +183,8 @@ export interface Pass3Result {
   ambiguous: number;
   oversizedBlocks: number;
   oversizedGroups: number;
+  /** Transactions placed in the new auto/proposed matches. */
+  rows: number;
 }
 
 /**
@@ -225,7 +227,7 @@ export async function runPass3(
   const f = parseRuleSet(run.rows[0].rule_snapshot).passes.fuzzy;
   const w = f.dateWindowDays;
   const bound = amountBound(f);
-  const out: Pass3Result = { auto: 0, proposed: 0, ambiguous: 0, oversizedBlocks: 0, oversizedGroups: 0 };
+  const out: Pass3Result = { auto: 0, proposed: 0, ambiguous: 0, oversizedBlocks: 0, oversizedGroups: 0, rows: 0 };
   const t0 = performance.now();
 
   await inJobTransaction(pool, job.id, async (c: PoolClient) => {
@@ -280,6 +282,7 @@ export async function runPass3(
         for (const r of [...ls, ...bs]) r.used = true;
         matches.push({ score, status, kind, ledgers: ls, banks: bs });
         out[status]++;
+        out.rows += ls.length + bs.length;
       };
       const candidates = (l: Row, rows: Row[]): Row[] =>
         (bound === null ? rows : amountRange(rows, l.amountMinor - bound, l.amountMinor + bound)).filter(
@@ -436,6 +439,6 @@ export async function runPass3(
     }
     await c.query('CLOSE pass3_ledger');
   });
-  logger.info({ jobId: job.id, month, ...out, ms: Math.round(performance.now() - t0) }, 'pass3 done');
+  logger.info({ month, ...out, ms: Math.round(performance.now() - t0) }, 'pass3 done');
   return out;
 }

@@ -67,6 +67,6 @@ export async function runPass1({ pool, logger }: JobContext, job: Job): Promise<
   }
   const t0 = performance.now();
   const matched = (await replaceJobMatches(pool, job.id, PASS1_SQL, [job.campaignId, bucket, job.runId, job.id])) / 2;
-  logger.info({ jobId: job.id, bucket, matched, ms: Math.round(performance.now() - t0) }, 'pass1 done');
+  logger.info({ bucket, matched, ms: Math.round(performance.now() - t0) }, 'pass1 done');
   return { matched };
 }

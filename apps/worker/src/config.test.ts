@@ -11,7 +11,22 @@ describe('parseWorkerConfig', () => {
       leaseSeconds: 60,
       maxAttempts: 3,
       pollMs: 500,
+      metricsPort: 9464,
+      metricsHost: '127.0.0.1',
     });
+  });
+
+  it('metrics port: 0 = ephemeral, empty or "off" = disabled, invalid rejected', () => {
+    expect(parseWorkerConfig({ ...url, WORKER_METRICS_PORT: '0' }).metricsPort).toBe(0);
+    expect(parseWorkerConfig({ ...url, WORKER_METRICS_PORT: '9500', WORKER_METRICS_HOST: '0.0.0.0' })).toMatchObject({
+      metricsPort: 9500,
+      metricsHost: '0.0.0.0',
+    });
+    expect(parseWorkerConfig({ ...url, WORKER_METRICS_PORT: '' }).metricsPort).toBeNull();
+    expect(parseWorkerConfig({ ...url, WORKER_METRICS_PORT: 'off' }).metricsPort).toBeNull();
+    for (const v of ['-1', '65536', 'abc', '1.5']) {
+      expect(() => parseWorkerConfig({ ...url, WORKER_METRICS_PORT: v })).toThrow(/WORKER_METRICS_PORT/);
+    }
   });
 
   it('accepts valid overrides', () => {

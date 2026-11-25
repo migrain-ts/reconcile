@@ -1,0 +1,14 @@
+# The API and the worker run on the host (tsx, R16); Prometheus runs in compose and reaches them
+# through host.docker.internal (Docker Desktop; on Linux via extra_hosts host-gateway, where the
+# apps must listen on 0.0.0.0 or the bridge address: HOST / WORKER_METRICS_HOST).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: reconcile-api
+    static_configs:
+      - targets: ['host.docker.internal:3000']
+  - job_name: reconcile-worker
+    static_configs:
+      - targets: ['host.docker.internal:9464']

@@ -10,6 +10,7 @@ import {
   validatorCompiler,
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
+import type { Metrics } from '@reconcile/core';
 import {
   CampaignNotFoundError,
   ImportStateError,
@@ -35,6 +36,8 @@ export interface ServerOptions {
   logger?: FastifyServerOptions['logger'];
   /** Allowed CORS origin(s); CORS is disabled when absent. */
   corsOrigin?: string[];
+  /** When set: request durations are recorded and `GET /metrics` serves the registry. */
+  metrics?: Metrics;
 }
 
 /** Maps any thrown error to a status and a public body. Never leaks stacks or SQL. */
@@ -73,6 +76,20 @@ export function buildServer(deps: Deps, opts: ServerOptions = {}): App {
   app.setNotFoundHandler((req, reply) =>
     reply.code(404).send({ error: 'not_found', message: `route ${req.method} ${req.url.split('?')[0]} not found` }),
   );
+
+  const { metrics } = opts;
+  if (metrics) {
+    // Route PATTERN (e.g. /campaigns/:id), never the raw URL: bounded label cardinality.
+    app.addHook('onResponse', async (req, reply) => {
+      metrics.httpDuration.observe(
+        { method: req.method, route: req.routeOptions.url ?? 'unmatched', status: String(reply.statusCode) },
+        reply.elapsedTime / 1000,
+      );
+    });
+    app.get('/metrics', { schema: { hide: true } }, async (_req, reply) =>
+      reply.type(metrics.registry.contentType).send(await metrics.registry.metrics()),
+    );
+  }
 
   if (opts.corsOrigin?.length) app.register(cors, { origin: opts.corsOrigin });
   app.register(multipart, { limits: { fileSize: deps.maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES, files: 1 } });

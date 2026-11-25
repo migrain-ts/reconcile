@@ -12,12 +12,14 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@opentelemetry/api": "^1.10.0",
     "@reconcile/core": "workspace:*",
     "@reconcile/db": "workspace:*",
     "@reconcile/ingest": "workspace:*",
     "pg": "^8.23.1"
   },
   "devDependencies": {
+    "@opentelemetry/sdk-trace": "3.1.1",
     "@reconcile/bench": "workspace:*",
     "@testcontainers/postgresql": "^12.2.2",
     "@types/pg": "^8.23.1",

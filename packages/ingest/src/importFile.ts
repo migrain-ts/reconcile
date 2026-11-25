@@ -35,8 +35,11 @@ export interface ImportOptions {
   filePath: string;
   profile: SourceProfile;
   batchSize: number;
-  /** Test hook, called after each batch commit with the number of batches committed by this call. */
-  onBatchCommitted?: (batches: number) => void | Promise<void>;
+  /**
+   * Called after each batch commit with the number of batches committed by this call and the
+   * transactions that batch inserted (test hook; the worker counts reconcile_import_rows_total).
+   */
+  onBatchCommitted?: (batches: number, rows: number) => void | Promise<void>;
 }
 
 export interface ImportResult {
@@ -164,13 +167,14 @@ export async function importFile(pool: Pool, opts: ImportOptions): Promise<Impor
     } finally {
       client.release(broken);
     }
-    result.inserted += copyLines.length;
+    const rows = copyLines.length;
+    result.inserted += rows;
     result.errors += errLines.length;
     copyLines = [];
     errLines = [];
     consumed = 0;
     batches++;
-    await opts.onBatchCommitted?.(batches);
+    await opts.onBatchCommitted?.(batches, rows);
   };
 
   for await (const row of parseRecords(createReadStream(filePath), profile)) {

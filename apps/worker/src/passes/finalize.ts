@@ -127,7 +127,7 @@ ON CONFLICT (run_id) DO UPDATE SET imported = EXCLUDED.imported, matched = EXCLU
  * Replay gives the same anomalies. The run status is refreshed by the runtime once this job is
  * terminal (refreshRunStatus needs every job of the run done or failed, this one included).
  */
-export async function runFinalize({ pool, logger }: JobContext, job: Job): Promise<void> {
+export async function runFinalize({ pool, logger }: JobContext, job: Job): Promise<{ orphans: number }> {
   const run = await pool.query('SELECT rule_snapshot FROM campaign_runs WHERE id = $1 AND campaign_id = $2', [
     job.runId,
     job.campaignId,
@@ -153,13 +153,14 @@ export async function runFinalize({ pool, logger }: JobContext, job: Job): Promi
     await timed('dupCopies', () => c.query(DUPLICATES_TEMP_SQL, [job.campaignId]));
     await c.query('ANALYZE finalize_dup');
     await timed('duplicates', () => c.query(DUPLICATES_SQL, ids));
-    await timed('orphans', () => c.query(ORPHANS_SQL, ids));
+    const orphans = (await timed('orphans', () => c.query(ORPHANS_SQL, ids))).rowCount ?? 0;
     await timed('currencyDiff', () => c.query(CURRENCY_DIFF_SQL, [...ids, w]));
     await timed('matchDiffs', () => c.query(MATCH_DIFF_SQL, ids));
     const n = await timed('counts', () => campaignCounts(c, job.campaignId));
     const s = { ...n, unmatched: n.imported - n.matched, matchRate: matchRate(n.matched, n.imported) };
     await c.query(RUN_STATS_SQL, [job.runId, s.imported, s.matched, s.unmatched, s.matchRate, job.campaignId]);
-    return s;
+    return { ...s, orphans };
   });
-  logger.info({ jobId: job.id, ...stats, ms, totalMs: Math.round(performance.now() - t0) }, 'finalize done');
+  logger.info({ ...stats, ms, totalMs: Math.round(performance.now() - t0) }, 'finalize done');
+  return { orphans: stats.orphans };
 }

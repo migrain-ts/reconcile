@@ -6,7 +6,7 @@ import type { Handler } from '../runtime.js';
  * what `imports.rows_committed` already covers. A 'done' import is a no-op. The source profile
  * is stored whole in `source_profiles.mapping`.
  */
-export const importHandler: Handler = async ({ pool, logger }, job) => {
+export const importHandler: Handler = async ({ pool, logger, metrics }, job) => {
   const { importId } = job.params as { importId: string };
   const { rows } = await pool.query(
     `SELECT i.status, i.file_path, p.mapping
@@ -20,7 +20,13 @@ export const importHandler: Handler = async ({ pool, logger }, job) => {
     if (!rows[0].mapping) throw new Error(`import ${importId} has no source profile`);
     const profile = sourceProfileSchema.parse(rows[0].mapping);
     const batchSize = Number(process.env.IMPORT_BATCH_SIZE) || 20_000;
-    const result = await importFile(pool, { importId, filePath: rows[0].file_path, profile, batchSize });
+    const result = await importFile(pool, {
+      importId,
+      filePath: rows[0].file_path,
+      profile,
+      batchSize,
+      onBatchCommitted: (_batches, n) => metrics?.importRows.inc(n),
+    });
     await pool.query(`UPDATE imports SET status = 'done' WHERE id = $1`, [importId]);
     logger.info({ importId, ...result }, 'import done');
   } catch (e) {

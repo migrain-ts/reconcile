@@ -1,4 +1,6 @@
 import type { Pool } from 'pg';
+import { trace, type Tracer } from '@opentelemetry/api';
+import { createLogger, withJobSpan, type Metrics } from '@reconcile/core';
 import * as realQueue from '@reconcile/db';
 import type { Job, JobKind } from '@reconcile/db';
 
@@ -9,18 +11,17 @@ export interface Logger {
   info(obj: object, msg?: string): void;
   warn(obj: object, msg?: string): void;
   error(obj: object, msg?: string): void;
+  /** pino-style child logger; when present, each job logs through child({ runId, jobId, kind }). */
+  child?(bindings: object): Logger;
 }
-
-export const consoleLogger: Logger = {
-  info: (obj, msg) => console.log(msg ?? '', JSON.stringify(obj)),
-  warn: (obj, msg) => console.warn(msg ?? '', JSON.stringify(obj)),
-  error: (obj, msg) => console.error(msg ?? '', JSON.stringify(obj)),
-};
 
 export interface JobContext {
   pool: Pool;
+  /** Per job: a child logger carrying runId, jobId, kind (when the logger supports child). */
   logger: Logger;
   workerId: string;
+  /** Present when the worker exports metrics; handlers count rows with it. */
+  metrics?: Metrics;
 }
 
 export type Handler = (ctx: JobContext, job: Job) => Promise<void>;
@@ -33,10 +34,19 @@ export interface RunWorkerOptions {
   maxAttempts: number;
   pollMs: number;
   signal: AbortSignal;
+  /** Defaults to a pino JSON logger on stdout (createLogger). */
   logger?: Logger;
   /** Defaults to the real db queue. */
   queue?: Queue;
+  /** Job counters, pass durations and the queue lag sampler; none when absent. */
+  metrics?: Metrics;
+  /** Queue lag sampling period (default 5000 ms). */
+  lagSampleMs?: number;
+  /** Defaults to the global @opentelemetry/api tracer (a no-op unless initTracing started the SDK). */
+  tracer?: Tracer;
 }
+
+const PASS_KINDS = new Set<JobKind>(['pass1', 'pass2', 'pass3', 'finalize']);
 
 /** Sleeps ms, resolving early on abort. */
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -53,35 +63,44 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 async function execute(opts: RunWorkerOptions, ctx: JobContext, job: Job): Promise<void> {
-  const { pool, leaseSeconds, maxAttempts } = opts;
+  const { pool, leaseSeconds, maxAttempts, metrics } = opts;
   const { heartbeat, complete, fail } = opts.queue ?? realQueue;
   const handler = opts.handlers[job.kind];
-  if (!handler) {
-    await fail(pool, job.id, ctx.workerId, `no handler for kind ${job.kind}`, maxAttempts);
-    return;
-  }
+  const tracer = opts.tracer ?? trace.getTracer('reconcile-worker');
+  const count = (status: 'done' | 'retried' | 'failed' | 'lease_lost'): void => metrics?.jobs.inc({ kind: job.kind, status });
+  let leaseLost = false;
   const timer = setInterval(() => {
     heartbeat(pool, job.id, ctx.workerId, leaseSeconds)
       .then((ok) => {
-        if (!ok) ctx.logger.warn({ jobId: job.id, workerId: ctx.workerId }, 'lease lost');
+        if (ok || leaseLost) return;
+        leaseLost = true;
+        count('lease_lost');
+        ctx.logger.warn({ workerId: ctx.workerId }, 'lease lost');
       })
-      .catch((e) => ctx.logger.error({ jobId: job.id, err: String(e) }, 'heartbeat failed'));
+      .catch((e) => ctx.logger.error({ err: String(e) }, 'heartbeat failed'));
   }, (leaseSeconds / 3) * 1000);
   try {
     let handled = false;
+    const t0 = performance.now();
     try {
-      await handler(ctx, job);
+      await withJobSpan(tracer, job, async () => {
+        if (!handler) throw new Error(`no handler for kind ${job.kind}`);
+        await handler(ctx, job);
+      });
       handled = true;
     } catch (e) {
-      ctx.logger.error({ jobId: job.id, err: String(e) }, 'job failed');
+      ctx.logger.error({ err: String(e) }, 'job failed');
       await fail(pool, job.id, ctx.workerId, e instanceof Error ? e.message : String(e), maxAttempts);
+      count(job.attempts >= maxAttempts ? 'failed' : 'retried');
     }
     if (handled) {
+      if (PASS_KINDS.has(job.kind)) metrics?.passDuration.observe({ pass: job.kind }, (performance.now() - t0) / 1000);
       try {
         await complete(pool, job.id, ctx.workerId);
+        count('done');
       } catch (e) {
         // Handler succeeded: leave the job to lease expiry (at-least-once), never fail it.
-        ctx.logger.error({ jobId: job.id, err: String(e) }, 'complete failed');
+        ctx.logger.error({ err: String(e) }, 'complete failed');
       }
     }
   } finally {
@@ -99,31 +118,52 @@ async function refreshRun(pool: Pool, ctx: JobContext, job: Job): Promise<void> 
   try {
     await realQueue.refreshRunStatus(pool, job.runId);
   } catch (e) {
-    ctx.logger.error({ jobId: job.id, runId: job.runId, err: String(e) }, 'run status refresh failed');
+    ctx.logger.error({ err: String(e) }, 'run status refresh failed');
   }
 }
 
 async function slotLoop(opts: RunWorkerOptions, slot: number): Promise<void> {
   const { pool, signal, pollMs, leaseSeconds, maxAttempts } = opts;
-  const logger = opts.logger ?? consoleLogger;
-  const ctx: JobContext = { pool, logger, workerId: `${process.pid}-${slot}` };
+  const logger = opts.logger!;
+  const slotCtx: JobContext = { pool, logger, workerId: `${process.pid}-${slot}`, metrics: opts.metrics };
   while (!signal.aborted) {
     try {
-      const job = await (opts.queue ?? realQueue).claimNext(pool, ctx.workerId, leaseSeconds, maxAttempts);
+      const job = await (opts.queue ?? realQueue).claimNext(pool, slotCtx.workerId, leaseSeconds, maxAttempts);
       if (!job) {
         await sleep(pollMs, signal);
         continue;
       }
+      const jobLogger = logger.child ? logger.child({ runId: job.runId, jobId: job.id, kind: job.kind }) : logger;
+      const ctx: JobContext = { ...slotCtx, logger: jobLogger };
       await execute(opts, ctx, job);
       await refreshRun(pool, ctx, job);
     } catch (e) {
-      logger.error({ workerId: ctx.workerId, err: String(e) }, 'worker loop error');
+      logger.error({ workerId: slotCtx.workerId, err: String(e) }, 'worker loop error');
       await sleep(pollMs, signal);
     }
   }
 }
 
-/** One async loop per slot; resolves once abort was signalled and all in-flight jobs ended. */
-export async function runWorker(opts: RunWorkerOptions): Promise<void> {
-  await Promise.all(Array.from({ length: opts.concurrency }, (_, slot) => slotLoop(opts, slot)));
+/** Samples reconcile_job_queue_lag_seconds every lagSampleMs until abort (one indexed query). */
+async function lagLoop(opts: RunWorkerOptions, metrics: Metrics): Promise<void> {
+  while (!opts.signal.aborted) {
+    try {
+      metrics.queueLag.set(await realQueue.queueLagSeconds(opts.pool));
+    } catch (e) {
+      opts.logger!.warn({ err: String(e) }, 'queue lag sample failed');
+    }
+    await sleep(opts.lagSampleMs ?? 5000, opts.signal);
+  }
+}
+
+/**
+ * One async loop per slot (+ the queue lag sampler when metrics are on); resolves once abort was
+ * signalled and all in-flight jobs ended.
+ */
+export async function runWorker(options: RunWorkerOptions): Promise<void> {
+  const opts = { ...options, logger: options.logger ?? createLogger() };
+  await Promise.all([
+    ...Array.from({ length: opts.concurrency }, (_, slot) => slotLoop(opts, slot)),
+    ...(opts.metrics ? [lagLoop(opts, opts.metrics)] : []),
+  ]);
 }

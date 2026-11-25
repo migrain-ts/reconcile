@@ -99,6 +99,6 @@ export async function runPass2({ pool, logger }: JobContext, job: Job): Promise<
   const params = pass2Params(job, parseRuleSet(run.rows[0].rule_snapshot));
   const t0 = performance.now();
   const matched = (await replaceJobMatches(pool, job.id, PASS2_SQL, params)) / 2;
-  logger.info({ jobId: job.id, month: params[1], matched, ms: Math.round(performance.now() - t0) }, 'pass2 done');
+  logger.info({ month: params[1], matched, ms: Math.round(performance.now() - t0) }, 'pass2 done');
   return { matched };
 }
