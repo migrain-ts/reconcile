@@ -20,6 +20,11 @@ describe('benchmark CLI', () => {
     expect(benchTotal('10m', false)).toBe(10_000_000);
     expect(benchTotal('10m', true)).toBe(21_000_000); // same as the generator CLI's 10m-per-side
     expect(benchTotal('1m', true)).toBe(2_100_000);
+    // intermediate scaling sizes (Task 22b): 100k / 300k / 1m / 3m / 5m
+    expect(benchTotal('300k', false)).toBe(300_000);
+    expect(benchTotal('3m', false)).toBe(3_000_000);
+    expect(benchTotal('5m', false)).toBe(5_000_000);
+    expect(parseBenchArgs(['--size', '3M']).size).toBe('3m');
   });
 
   it('parses options with defaults and validates them', () => {
@@ -32,7 +37,7 @@ describe('benchmark CLI', () => {
     // another server is not assumed to be the Docker container, unless told
     expect(parseBenchArgs(['--database-url', 'postgres://u:p@h:5/x']).pgContainer).toBeNull();
     expect(parseBenchArgs(['--database-url', 'postgres://u:p@h:5/x', '--pg-container', 'c1']).pgContainer).toBe('c1');
-    expect(() => parseBenchArgs(['--size', '5m'])).toThrow(/invalid --size/);
+    expect(() => parseBenchArgs(['--size', '7m'])).toThrow(/invalid --size/);
     expect(() => parseBenchArgs(['--workers', '0'])).toThrow(/--workers/);
     expect(() => parseBenchArgs(['--seed', '-1'])).toThrow();
     expect(() => parseBenchArgs(['--tag', '../x'])).toThrow(/--tag/);

@@ -33,7 +33,7 @@ export const DEFAULT_DB_URL = 'postgres://reconcile:reconcile@127.0.0.1:55432/re
 export const DEFAULT_CONTAINER = 'reconcile-postgres-bench';
 
 export interface BenchOptions {
-  size: '100k' | '1m' | '10m';
+  size: keyof typeof TOTALS;
   perSide: boolean;
   workers: number;
   concurrency: number;
@@ -47,7 +47,8 @@ export interface BenchOptions {
   tag: string | null;
 }
 
-const TOTALS = { '100k': 100_000, '1m': 1_000_000, '10m': 10_000_000 } as const;
+/** 300k, 3m and 5m: intermediate sizes of the pass-3 scaling sweep (Task 22b); no budgets for them. */
+const TOTALS = { '100k': 100_000, '300k': 300_000, '1m': 1_000_000, '3m': 3_000_000, '5m': 5_000_000, '10m': 10_000_000 } as const;
 
 /**
  * Generator `total` (rows over both files) for a size. Default: the size is the TOTAL over both
@@ -80,7 +81,7 @@ export function parseBenchArgs(argv: string[]): BenchOptions {
     strict: true,
   });
   const size = values.size!.toLowerCase();
-  if (!(size in TOTALS)) throw new Error(`invalid --size "${values.size}" (expected 100k, 1m or 10m)`);
+  if (!(size in TOTALS)) throw new Error(`invalid --size "${values.size}" (expected ${Object.keys(TOTALS).join(', ')})`);
   const posInt = (name: string, v: string): number => {
     if (!/^\d+$/.test(v) || Number(v) < 1 || Number(v) > 64) throw new Error(`--${name} must be an integer in 1..64 (got "${v}")`);
     return Number(v);
