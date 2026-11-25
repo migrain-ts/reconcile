@@ -133,5 +133,7 @@ the 10M-per-side results differ in nature from 10M total (see docs/ARCHITECTURE.
 - Not measured: per-statement CPU inside Postgres, I/O wait, disk throughput of the Docker VM; the
   worker's Prometheus metrics (the harness reads logs and DB state instead).
 - Sweep runs (`docs/benchmarks/sweep/`) are single executions: expect a few percent of noise.
+- Worker RSS is the tight 10M budget: 306 MB of 360 MB (85%) in the official run, +12% between two identical runs (273 then 306 MB), +17.5% headroom left. Re-run an isolated RSS failure of a 10M `--assert-budgets` before reading it as a regression.
+- Sizes and memory are base 1024 as produced by the harness (MB = MiB, GB = GiB).
 - The Task 19 1M worker-sweep and native-Postgres reports (`sweep/2026-11-25-1m-{w*,docker-repeat,native-pg18-repeat}.*`, `*-native-pg18.*`) were produced before the harness was committed: their git SHA is 68d8640 marked dirty (that SHA + the harness of 25ab026). Every later report records a clean tree: the Task 19 official 100k/1m (e3b02ef), the Task 22b sweep (dcb10d0) and the Task 23 reports.
 - Budgets (`packages/bench/budgets.json`) cite, per value, the measured figure, the committed report(s) and the margin rule; `benchmark.test.ts` checks that they pass on the committed official reports.

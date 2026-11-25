@@ -90,14 +90,19 @@ couvre toujours 731 jours, donc la densité (lignes par jour) croît avec la tai
 | unités ambiguës acceptées en `auto` | 0 | 0 | **0** | 0 |
 | jobs en échec / lease perdu | 0 / 0 | 0 / 0 | **0 / 0** | 0 / 0 |
 
+Unités : toutes les tailles et mémoires sont en base 1024, telles que le harness les produit
+(`pg_database_size`, `ps`, `docker stats` convertis) : Mo = Mio, Go = Gio.
+
 Les budgets (`packages/bench/budgets.json`, `--assert-budgets`) ont été dérivés du premier run 10M
 officiel ([10m-measure](docs/benchmarks/2026-11-25-10m-measure.md) : 6 min 19 s, 75 673 lignes/s,
 RSS worker 273 Mo, mêmes précision et rappel), puis vérifiés par un second run, celui du tableau,
 lancé avec `--assert-budgets` : tous respectés (durée <= 570 s, import >= 50 000 lignes/s, RSS
 worker <= 360 Mo, autoPrecision >= 1, rappel >= 0,984, rappel auto >= 0,812, 0 ambiguë en auto).
-Ce sont les deux seuls runs 10M officiels de cette tâche ; aucun n'a été écarté. Entre les deux, la
-durée varie de 2 % et le RSS worker de 273 à 306 Mo : c'est le bruit d'une machine partagée (charge
-moyenne 4 à 8 pendant les runs, conteneurs d'autres projets actifs).
+Ce sont les deux seuls runs 10M officiels de cette tâche ; aucun n'a été écarté. Le run de référence
+du test de chaos est un troisième run 10M sans incident (383 s, sans évaluation de précision). Entre
+les deux runs officiels, la durée varie de 2 % et le RSS worker de 273 à 306 Mo : variation entre runs
+(ordonnancement des jobs, GC, machine partagée ; charge moyenne 4 à 8, conteneurs d'autres projets
+actifs), non attribuée plus précisément.
 
 ### Courbes par passe
 
@@ -166,7 +171,7 @@ chaos, `pnpm test`), pas à 10M.
 
 `pnpm bench --size 10m --per-side` : 10 849 951 lignes `ledger` + 10 150 049 `bank`, même générateur,
 donc une densité 2,1 fois celle du 10M au total. Lancé deux fois (aucune ressource saturée, chaque
-run sous le plafond de 40 min que je m'étais fixé) ; le second ajoute seulement au rapport le
+run sous le plafond de 40 min fixé pour chaque étape) ; le second ajoute seulement au rapport le
 décompte des causes d'anomalies de la passe 3. Pas de budget : objectif non bloquant.
 
 - **Le run va au bout** : 25 min 4 s puis 21 min 43 s (écart dû à la passe 3, 848 s contre 682 s de
@@ -176,7 +181,8 @@ décompte des causes d'anomalies de la passe 3. Pas de budget : objectif non blo
   `maxBlockSize` = 2 000 candidats et deviennent des anomalies `oversized_block` (non rapprochées,
   à revoir par un humain), et 47 208 cibles de groupe dépassent le plafond de groupe
   (`oversized_group`) ; s'y ajoutent 69 851 ambiguïtés (deux candidats trop proches). À 10M au total,
-  aucun bloc ne dépassait le plafond (plus grand bloc : 1 117 candidats, mesuré en Task 22b) et les
+  aucun bloc ne dépassait le plafond (plus grand bloc : 1 117 candidats ; run de faisabilité Task 22b,
+  non commité ; non re-mesuré dans les rapports officiels) et les
   anomalies `ambiguous` de toutes causes étaient 34 365 en tout (le décompte par cause n'existait pas
   encore). Le rappel tombe donc à 0,9584 (`fuzzyLabel` 0,777, `oneToMany` 0,797) et la précision des
   propositions à 0,9788. L'autoPrecision reste 1,0000 :
@@ -193,9 +199,16 @@ n'est plus dans le même régime ; tenir cette densité demanderait un autre dé
 
 ## Reproduire
 
-Depuis un clone propre (Node 22+, pnpm 10, Docker). Les chiffres ci-dessus ont été mesurés avec une
-VM Docker de 12,65 Gio ; 6,28 Gio avaient été jugés trop justes pour 10M par extrapolation (Task 19,
-jamais essayé), et le minimum réel n'a pas été mesuré.
+Prérequis, à vérifier avant de lancer :
+
+1. Node 22+, pnpm 10, Docker, depuis un clone propre (le rapport marque un arbre modifié).
+2. Mémoire de Docker Desktop réglée vers 12,65 Gio (limite de 13 Go dans les réglages) : c'est la
+   valeur des mesures ; 6,28 Gio avaient été jugés trop justes pour 10M par extrapolation (Task 19,
+   jamais essayé), et le minimum réel n'a pas été mesuré.
+3. Disque libre : 10M au total ≈ 6,6 Gio de base + ≈ 1 Gio de jeu CSV ; 10M par côté ≈ 14 Gio de
+   base + ≈ 2,7 Gio de WAL pendant la finalisation + ≈ 2 Gio de CSV (les jeux restent dans
+   `packages/bench/.bench-data/`).
+4. Pas d'autre charge lourde sur la machine pendant les runs (chaque rapport enregistre la charge).
 
 ```sh
 pnpm install
@@ -223,7 +236,7 @@ budgets (dérivés pour ce Mac précis).
   borne exacte (Task 22b). À 10M au total, c'est 2 min de mur ; une densité bien plus forte
   demanderait un autre découpage des candidats (par exemple par plages de montant ou par jetons).
 - **`maxBlockSize` (2 000 candidats par ligne)** : à 10M au total, le plus grand bloc est de 1 117
-  candidats (Task 22b). À 10M par côté, 365 621 lignes dépassent le plafond et deviennent des
+  candidats (run de faisabilité Task 22b, non commité ; non re-mesuré dans les rapports officiels). À 10M par côté, 365 621 lignes dépassent le plafond et deviennent des
   anomalies `oversized_block` au lieu d'être rapprochées : les résultats changent de nature (voir
   plus haut).
 - **`GET /campaigns/:id/report` coûte ~3 s à 10M** (`count(*)` de la campagne + jointure des
@@ -241,6 +254,10 @@ budgets (dérivés pour ce Mac précis).
   21M). Chaque rapport enregistre la charge avant et après ; deux runs 10M
   consécutifs diffèrent de 2 % en durée et de 33 Mo en RSS worker pic. Les budgets ajoutent une
   marge (x1,5 en temps, /1,5 en débit, x1,3 en RSS) mais un 10M n'en a qu'une mesure de référence.
+- **Le RSS worker est le budget serré à 10M** : 306 Mo sur 360 Mo (85 %) dans le run officiel, +12 %
+  entre deux runs identiques (273 puis 306 Mo), et il ne reste que +17,5 % de marge. Un échec isolé
+  sur ce seul budget dans un `--assert-budgets` 10M doit être relancé avant d'être lu comme une
+  régression.
 - **Données synthétiques** : distribution des montants, bruit des libellés et proportions de
   catégories choisis par le générateur ; un jeu réel aura d'autres doublons, d'autres libellés et
   d'autres densités par jour.
