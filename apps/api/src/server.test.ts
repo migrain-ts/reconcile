@@ -10,7 +10,7 @@ import { withTestDb } from '@reconcile/db/testing';
 import { presets } from '@reconcile/ingest';
 import { handlers, runWorker } from '@reconcile/worker';
 import { buildServer, type Deps } from './server.js';
-import { csvCell } from './routes/reports.js';
+import { csvCell, EXPORT_PAGE } from './routes/reports.js';
 
 const silent = { info() {}, warn() {}, error() {} };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -686,7 +686,8 @@ describe('export', () => {
 
   /** Streams the export over real HTTP; returns newline count, the head of the body and the peak RSS delta (MB). */
   async function streamExport(port: number, c: string, format: string) {
-    global.gc?.();
+    if (!global.gc) throw new Error('run with --expose-gc (apps/api/vitest.config.ts): the baseline needs a forced GC');
+    global.gc();
     const rss0 = process.memoryUsage().rss;
     let peak = rss0;
     const res = await fetch(`http://127.0.0.1:${port}/campaigns/${c}/export?format=${format}`);
@@ -708,14 +709,25 @@ describe('export', () => {
     return { lines, head, tail, delta: (peak - rss0) / 1024 / 1024 };
   }
 
+  // The RSS delta does not grow with N (final fix wave, --expose-gc): once warm, 50k vs 150k gave CSV
+  // 3.4 vs 0.4-2.5 MB, JSON 19.9 vs 6.5 MB, heapUsed peak delta 25-37 MB at both sizes. The first
+  // multi-page export of a fresh process costs a fixed 55-100 MB of RSS (JIT, lazy route/serializer init,
+  // V8 heap growing to hold one 5 000-row page), whatever N: it, not the stream, failed the 100 MB bound
+  // (151 MB). Hence a warm-up export of a small 3-page campaign before measuring the 150k one.
   it('streams a 150k-match campaign as CSV and as JSON, each with an RSS delta under 100 MB', () =>
     withApp(async (app, pool) => {
       const n = 150_000;
       const c = await createCampaign(app, 'big');
-      await seedMatches(pool, c, n);
+      await seedMatches(pool, c, n); // first: its match and transaction ids start at 1 (asserted below)
+      const small = await createCampaign(app, 'small');
+      await seedMatches(pool, small, 3 * EXPORT_PAGE);
       await pool.query(`UPDATE transactions SET external_id = '=HYPERLINK("x")' WHERE campaign_id = $1 AND external_id = 'ledger-1'`, [c]);
       await app.listen({ port: 0, host: '127.0.0.1' });
       const { port } = app.server.address() as AddressInfo;
+      for (const f of ['csv', 'json']) {
+        const w = await streamExport(port, small, f); // warm-up: the fixed first-request cost
+        console.log(`export ${f} warm-up (${3 * EXPORT_PAGE} matches): RSS delta ${w.delta.toFixed(1)} MB`);
+      }
 
       const csv = await streamExport(port, c, 'csv');
       console.log(`export csv ${n} matches: RSS delta ${csv.delta.toFixed(1)} MB`);
@@ -730,7 +742,7 @@ describe('export', () => {
       expect(JSON.parse(json.head.split('\n')[1]!.replace(/,$/, ''))).toMatchObject({ id: '1', status: 'auto' });
       expect(json.tail.endsWith('}\n]\n')).toBe(true);
       expect(json.delta).toBeLessThan(100);
-    }), 180_000);
+    }), 300_000);
 
   it('refuses to export a running campaign (409 campaign_running)', () =>
     withApp(async (app, pool) => {
