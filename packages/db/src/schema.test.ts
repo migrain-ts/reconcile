@@ -42,6 +42,14 @@ describe('schema', () => {
     }
   });
 
+  it('import_errors is keyset-indexed on (import_id, id) for GET /imports/:id/errors (007)', () =>
+    withTestDb(async (pool) => {
+      const r = await pool.query(`SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'import_errors' AND indexname <> 'import_errors_pkey'`);
+      expect(r.rows).toEqual([
+        { indexname: 'import_errors_import_id_idx', indexdef: expect.stringMatching(/\(import_id, id\)$/) },
+      ]);
+    }));
+
   it('rejects an invalid CHECK value (23514)', () =>
     withTestDb(async (pool) => {
       await expect(

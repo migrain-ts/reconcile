@@ -253,7 +253,7 @@ Conventions: int8 ids and amounts are JSON **strings** (R6); path ids and cursor
 | `GET /campaigns/:id/imports` | status, `rowsCommitted`, `sha256`, `originalName` (never the server path) |
 | `POST /imports/:id/retry` | failed import only: back to `pending` + a new `import` job (`retryImport`); 202 import |
 | `DELETE /imports/:id` | failed import only: deletes it, its transactions and errors, then its file (`deleteImport`); 204 |
-| `GET /imports/:id/errors` | rejected lines of an import (`import_errors`): `{ id, lineNo, message, raw }`, keyset by id (`import_errors_import_idx`); also for done imports; 404 unknown import |
+| `GET /imports/:id/errors` | rejected lines of an import (`import_errors`): `{ id, lineNo, message, raw }`, keyset by id (range of `import_errors_import_id_idx (import_id, id)`, migration 007; it replaced the single-column `import_errors_import_idx`, same prefix so `deleteImport` stays index-served); also for done imports; 404 unknown import |
 | `POST /campaigns/:id/runs` | `markImportsDone` (draft -> ready), then in one transaction: lock the campaign, 409 `imports_pending` if any import is not `done`, `startRunIn`; 201 `{ runId }` |
 | `POST /campaigns/:id/relaunch` | `relaunchCampaign`; 201 `{ runId }` |
 | `GET /runs/:id/progress` | SSE (below) |

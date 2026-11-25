@@ -148,7 +148,7 @@ export const importsRoutes: FastifyPluginAsyncZod<Deps> = async (app, { pool, up
     {
       schema: {
         tags: ['imports'],
-        description: 'Rejected lines of an import (line number, reason, raw line), in id order. Kept for done imports too.',
+        description: 'Rejected lines of an import (line number, reason, raw line), in id order (index import_errors_import_id_idx). Kept for done imports too.',
         params: idParams,
         querystring: pageQuery,
         response: { 200: page(importErrorOut) },
