@@ -35,6 +35,16 @@ describe('api client', () => {
     expect([...url.searchParams.keys()].sort()).toEqual(['limit', 'status']);
   });
 
+  it('lists the rejected rows of an import and the failed jobs of a run (paged)', async () => {
+    const a = setup(json(200, { items: [], nextCursor: null }));
+    await a.api.listImportErrors('12', { limit: 50 });
+    expect(a.call().url.pathname).toBe('/imports/12/errors');
+    expect(a.call().url.searchParams.get('limit')).toBe('50');
+    const b = setup(json(200, { items: [], nextCursor: null }));
+    await b.api.listFailedJobs('42');
+    expect(b.call().url.pathname).toBe('/runs/42/failed-jobs');
+  });
+
   it('serialises the matched boolean filter of transactions as true/false', async () => {
     const { api, call } = setup(json(200, { items: [], nextCursor: null }));
     await api.listTransactions('7', { side: 'bank', matched: false });

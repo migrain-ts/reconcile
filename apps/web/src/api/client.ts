@@ -1,7 +1,7 @@
 /**
  * Typed client for the Reconcile API (apps/api, Task 16). int8 ids and amounts stay strings (R6).
  * Response types are duplicated here on purpose: importing @reconcile/core's main entry would pull
- * node:crypto (rules.ts) into the browser bundle.
+ * node:crypto (normalize.ts) into the browser bundle. Rule sets come from the node-free @reconcile/core/rules.
  */
 
 export type Side = 'ledger' | 'bank';
@@ -46,6 +46,21 @@ export interface ImportRow {
   sourceProfileId: string | null;
   originalName: string | null;
   createdAt: string;
+}
+/** A line rejected by an import (parse or normalisation error). `lineNo` = record number, header excluded. */
+export interface ImportErrorRow {
+  id: string;
+  lineNo: string | null;
+  message: string;
+  raw: string | null;
+}
+/** A job of a run that failed after its last attempt, with its last error. */
+export interface FailedJob {
+  id: string;
+  phase: number;
+  kind: string;
+  attempts: number;
+  error: string | null;
 }
 export interface RunProgress {
   runId: string;
@@ -201,11 +216,13 @@ export function createApiClient(opts: ClientOptions = {}) {
         throw e;
       }
     },
+    listImportErrors: (importId: string, p: PageParams = {}) => get<Page<ImportErrorRow>>(`/imports/${importId}/errors`, { ...p }),
     retryImport: (id: string) => post<ImportRow>(`/imports/${id}/retry`),
     deleteImport: (id: string) => request<void>('DELETE', `/imports/${id}`),
 
     startRun: (campaignId: string) => post<{ runId: string }>(`/campaigns/${campaignId}/runs`),
     relaunch: (campaignId: string) => post<{ runId: string }>(`/campaigns/${campaignId}/relaunch`),
+    listFailedJobs: (runId: string, p: PageParams = {}) => get<Page<FailedJob>>(`/runs/${runId}/failed-jobs`, { ...p }),
     /** SSE stream of `progress` events (data: RunProgress); the server ends it on a terminal status. */
     getProgress(runId: string): EventSource {
       const ES = opts.EventSource ?? globalThis.EventSource;

@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils"
 // Ledger Light Button — calm fintech CTA. The hero `default` is a solid
 // cornflower-blue chip with a 1px darker rim and a soft low-alpha blue glow;
 // it sinks 1px on press. Filled controls reuse this exact material.
+// Local change (Reconcile, Better Design review surface/drop-shadow): no drop shadow on in-page buttons; the rim stays.
 
 const buttonVariants = cva(
   [
@@ -22,16 +23,13 @@ const buttonVariants = cva(
       variant: {
         default:
           "rounded-md border border-[var(--primary-rim)] bg-primary text-primary-foreground " +
-          "shadow-[var(--shadow-primary)] hover:bg-primary/95 hover:shadow-[var(--shadow-primary-hover)] " +
-          "active:translate-y-px active:shadow-[var(--shadow-primary-active)]",
+          "hover:bg-primary/95 active:translate-y-px",
         primary:
           "rounded-md border border-[var(--primary-rim)] bg-primary text-primary-foreground " +
-          "shadow-[var(--shadow-primary)] hover:bg-primary/95 hover:shadow-[var(--shadow-primary-hover)] " +
-          "active:translate-y-px active:shadow-[var(--shadow-primary-active)]",
+          "hover:bg-primary/95 active:translate-y-px",
         secondary:
           "rounded-md border border-border bg-card text-secondary-foreground " +
-          "shadow-[var(--shadow-soft)] hover:bg-secondary hover:border-ring/30 " +
-          "active:translate-y-px active:shadow-none",
+          "hover:bg-secondary hover:border-ring/30 active:translate-y-px",
         outline:
           "rounded-md border border-border bg-background text-foreground " +
           "hover:bg-muted hover:border-ring/35 " +
@@ -40,8 +38,7 @@ const buttonVariants = cva(
           "rounded-md bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground active:translate-y-px",
         destructive:
           "rounded-md border border-[var(--destructive-rim)] bg-destructive text-destructive-foreground " +
-          "shadow-[var(--shadow-destructive)] hover:bg-destructive/95 " +
-          "active:translate-y-px active:shadow-none",
+          "hover:bg-destructive/95 active:translate-y-px",
         link: "text-primary underline-offset-4 hover:underline",
       },
       size: {

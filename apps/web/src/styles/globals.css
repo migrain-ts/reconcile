@@ -177,6 +177,8 @@
   --color-chart-3: var(--chart-3);
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
+  --shadow-inset: var(--shadow-inset);
+  --ease-out: var(--ease-out);
 }
 
 @layer base {

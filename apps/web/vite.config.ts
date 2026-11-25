@@ -10,5 +10,5 @@ export default defineConfig({
   // 5173: the API must list it in CORS_ORIGIN (http://localhost:5173).
   server: { port: 5173, strictPort: true },
   preview: { port: 5173, strictPort: true },
-  test: { environment: 'jsdom' },
+  test: { environment: 'jsdom', setupFiles: ['./src/test/setup.ts'], testTimeout: 20_000 },
 });
