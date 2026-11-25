@@ -43,6 +43,17 @@ export const notResolvedAnomaly = (type: string, ids: string): string =>
      AND ra.type = ${type} AND ra.transaction_ids = ${ids})`;
 
 /**
+ * TEST-ONLY hook (bench chaos test, Task 18): milliseconds inJobTransaction sleeps after the job's
+ * body and before COMMIT, so a SIGKILL reliably lands inside a pass job's transaction. 0 (off) unless
+ * RECONCILE_TEST_HOOKS=1 AND NODE_ENV=test AND RECONCILE_TEST_JOB_DELAY_MS is a positive integer.
+ */
+export function testJobDelayMs(env: NodeJS.ProcessEnv = process.env): number {
+  if (env.RECONCILE_TEST_HOOKS !== '1' || env.NODE_ENV !== 'test') return 0;
+  const ms = Number(env.RECONCILE_TEST_JOB_DELAY_MS);
+  return Number.isInteger(ms) && ms > 0 ? ms : 0;
+}
+
+/**
  * Runs `fn` in one job transaction: PASS_SETTINGS, per-job advisory lock (a duplicate run of the
  * same job waits instead of hitting the unique index), then `fn(client)`; COMMIT, or ROLLBACK on
  * error. A failed ROLLBACK discards the pooled connection.
@@ -59,6 +70,8 @@ export async function inJobTransaction<T>(
     for (const setting of PASS_SETTINGS) await client.query(setting);
     await client.query('SELECT pg_advisory_xact_lock(727011, hashtext($1))', [jobId]);
     const out = await fn(client);
+    const delay = testJobDelayMs();
+    if (delay > 0) await new Promise((r) => setTimeout(r, delay));
     await client.query('COMMIT');
     return out;
   } catch (e) {

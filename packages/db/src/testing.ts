@@ -16,8 +16,11 @@ async function adminUrl(): Promise<string> {
   return lazy;
 }
 
-/** Runs fn against a fresh, migrated database; the database is dropped afterwards. */
-export async function withTestDb(fn: (pool: pg.Pool) => Promise<void>): Promise<void> {
+/**
+ * Runs fn against a fresh, migrated database; the database is dropped afterwards. `url` is that
+ * database's connection string (for child processes, e.g. the bench chaos test's workers).
+ */
+export async function withTestDb(fn: (pool: pg.Pool, url: string) => Promise<void>): Promise<void> {
   const base = await adminUrl();
   const name = `t_${randomBytes(6).toString('hex')}`;
   const admin = new pg.Client({ connectionString: base });
@@ -29,7 +32,7 @@ export async function withTestDb(fn: (pool: pg.Pool) => Promise<void>): Promise<
     await admin.query(`CREATE DATABASE ${name}`);
     pool = new pg.Pool({ connectionString: url.toString(), max: 4 });
     await runMigrations(pool);
-    await fn(pool);
+    await fn(pool, url.toString());
   } finally {
     // Independent cleanup steps: one failure must not skip the others nor mask fn's error.
     // Teardown only: DROP ... WITH (FORCE) may kill a connection still closing after pool.end()

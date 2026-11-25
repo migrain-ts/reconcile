@@ -121,9 +121,21 @@ importers:
         specifier: workspace:*
         version: link:../ingest
     devDependencies:
+      '@reconcile/db':
+        specifier: workspace:*
+        version: link:../db
+      '@testcontainers/postgresql':
+        specifier: ^12.2.2
+        version: 12.2.2(bare-buffer@3.7.3)
       '@types/node':
         specifier: ^22.20.5
         version: 22.20.5
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
       tsx:
         specifier: ^4.20.0
         version: 4.23.15

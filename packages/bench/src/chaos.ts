@@ -1,0 +1,415 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { createReadStream } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { createCampaign, enqueue, markImportsDone, startRun } from '@reconcile/db';
+import { presets, registerImport } from '@reconcile/ingest';
+import pg from 'pg';
+
+/**
+ * End-to-end runs with REAL worker processes, for the accuracy and chaos tests (Task 18).
+ *
+ * A worker is `node --import tsx src/main.ts` started in apps/worker (one process: `tsx <file>`
+ * would fork a second node process that a SIGKILL of the tsx parent leaves running). The bench
+ * package only references that file path; it has no dependency on @reconcile/worker (the worker
+ * devDepends on the bench, so the graph stays acyclic).
+ */
+const WORKER_DIR = fileURLToPath(new URL('../../../apps/worker/', import.meta.url));
+
+/** Worker env for every run (reference and chaos alike). Short lease = fast crash recovery. */
+export const WORKER_ENV: Record<string, string> = {
+  WORKER_CONCURRENCY: '2',
+  WORKER_LEASE_SECONDS: '3', // heartbeat every 1 s (lease / 3)
+  WORKER_MAX_ATTEMPTS: '3',
+  WORKER_POLL_MS: '50',
+  WORKER_METRICS_PORT: 'off',
+  IMPORT_BATCH_SIZE: '5000', // several checkpoints per file, so an import kill lands mid-file
+  LOG_LEVEL: 'info',
+};
+
+/**
+ * Chaos test only: every pass job (pass1..finalize) sleeps 100 ms before its COMMIT
+ * (apps/worker testJobDelayMs, gated by RECONCILE_TEST_HOOKS=1 + NODE_ENV=test). Without it a pass-1
+ * job lasts a few ms and a kill inside the ~0.7 s pass-1 window often found no job running.
+ */
+export const CHAOS_HOOK_ENV: Record<string, string> = {
+  RECONCILE_TEST_HOOKS: '1',
+  NODE_ENV: 'test',
+  RECONCILE_TEST_JOB_DELAY_MS: '100',
+};
+
+const POLL_MS = 20;
+const KINDS = ['import', 'pass1', 'pass2', 'pass3', 'finalize'] as const;
+
+/** ms after the first worker was spawned; null = not observed. */
+export interface PhaseWindow {
+  start: number | null;
+  end: number | null;
+}
+export interface Timeline {
+  phases: Record<string, PhaseWindow>;
+  runStartedAt: number | null;
+  end: number | null;
+}
+
+export interface LogStats {
+  jobFailed: number;
+  /** 'job failed' lines caused by a unique violation (23505 / duplicate key): replays retried. */
+  duplicateKeyRetries: number;
+  leaseLost: number;
+  /** skippedAlreadyCommitted of each 'import done' line (> 0 = resumed from a checkpoint). */
+  importResumedFrom: number[];
+  tail: string[];
+}
+
+export interface KillEvidence {
+  atMs: number;
+  pid: number;
+  /** jobs the killed worker held (status running, its worker_id) right after its death. */
+  runningJobs: { id: string; kind: string; attempts: number; leaseLive: boolean }[];
+  imports: { side: string; status: string; rowsCommitted: number; totalRows: number }[];
+}
+
+export interface Snapshot {
+  /** `side:external_id,...|pass|status|kind|score`, sorted (items sorted, natural keys). */
+  matches: string[];
+  /** `type|status|reason|side:external_id,...`, sorted. */
+  anomalies: string[];
+  stats: Record<string, string | null>;
+  /** transactions per side, distinct (side, external_id), import_errors, run and campaign status. */
+  counts: Record<string, string | number>;
+}
+
+export interface PipelineResult {
+  campaignId: string;
+  runId: string;
+  runStatus: string;
+  wallMs: number;
+  timeline: Timeline;
+  kill: KillEvidence | null;
+  recovery: {
+    restarts: number;
+    attemptsByKind: Record<string, { maxAttempts: number; retried: number }>;
+    killedJobsFinal: { id: string; kind: string; status: string; attempts: number }[];
+  };
+  logs: LogStats;
+  snapshot: Snapshot;
+}
+
+export interface PipelineOptions {
+  dbUrl: string;
+  datasetDir: string;
+  /** SIGKILL the first worker this long after it was spawned, then start a second one. */
+  killAfterMs?: number;
+  timeoutMs?: number;
+  /** Extra worker env on top of WORKER_ENV (e.g. CHAOS_HOOK_ENV). */
+  workerEnv?: Record<string, string>;
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+async function countRows(path: string): Promise<number> {
+  let n = -1; // header
+  for await (const line of createInterface({ input: createReadStream(path) })) if (line !== '') n++;
+  return n;
+}
+
+interface Worker {
+  child: ChildProcess;
+  logs: LogStats;
+  killed: boolean;
+}
+
+function spawnWorker(dbUrl: string, extraEnv: Record<string, string> = {}): Worker {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...WORKER_ENV, ...extraEnv, DATABASE_URL: dbUrl };
+  delete env.OTEL_EXPORTER_OTLP_ENDPOINT;
+  const child = spawn(process.execPath, ['--import', 'tsx', 'src/main.ts'], {
+    cwd: WORKER_DIR,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const logs: LogStats = { jobFailed: 0, duplicateKeyRetries: 0, leaseLost: 0, importResumedFrom: [], tail: [] };
+  const onLine = (line: string): void => {
+    if (line === '') return;
+    let o: { msg?: string; err?: string; skippedAlreadyCommitted?: number; level?: number } | null = null;
+    try {
+      o = JSON.parse(line);
+    } catch {
+      /* not JSON (e.g. a stack trace on stderr) */
+    }
+    if (o?.msg === 'job failed') {
+      logs.jobFailed++;
+      if (/23505|duplicate key/.test(String(o.err))) logs.duplicateKeyRetries++;
+    }
+    if (o?.msg === 'lease lost') logs.leaseLost++;
+    if (o?.msg === 'import done') logs.importResumedFrom.push(o.skippedAlreadyCommitted ?? 0);
+    if (!o || (o.level ?? 0) >= 40) {
+      logs.tail.push(line.slice(0, 500));
+      if (logs.tail.length > 30) logs.tail.shift();
+    }
+  };
+  createInterface({ input: child.stdout! }).on('line', onLine);
+  createInterface({ input: child.stderr! }).on('line', onLine);
+  return { child, logs, killed: false };
+}
+
+const alive = (c: ChildProcess): boolean => c.exitCode === null && c.signalCode === null;
+
+/** SIGTERM (graceful), SIGKILL after 10 s; resolves once the process exited. Never throws. */
+export async function stopWorker(w: Worker): Promise<void> {
+  if (!alive(w.child)) return;
+  const exited = once(w.child, 'exit').catch(() => {});
+  w.child.kill('SIGTERM');
+  const t = setTimeout(() => w.child.kill('SIGKILL'), 10_000);
+  await exited;
+  clearTimeout(t);
+}
+
+/**
+ * Creates a campaign on `dbUrl`, registers both files of `datasetDir` (csvFr profile) with their
+ * `import` jobs, spawns a worker, starts the run once both imports are done (what the API's
+ * POST /runs does) and waits for the run to end. With `killAfterMs` the first worker is SIGKILLed at
+ * that time and a second one is started at once (it reclaims the dead worker's jobs when their
+ * leases expire). Every child process is stopped before returning or throwing.
+ */
+export async function runPipeline(opts: PipelineOptions): Promise<PipelineResult> {
+  const pool = new pg.Pool({ connectionString: opts.dbUrl, max: 3 });
+  pool.on('error', () => {});
+  const workers: Worker[] = [];
+  try {
+    const { id: campaignId } = await createCampaign(pool, { name: 'bench' });
+    const sp = await pool.query(`INSERT INTO source_profiles (name, mapping) VALUES ($1, $2) RETURNING id`, [
+      `bench-csvfr-${campaignId}`,
+      JSON.stringify(presets.csvFr),
+    ]);
+    const totals: Record<string, number> = {};
+    for (const side of ['ledger', 'bank'] as const) {
+      const filePath = join(opts.datasetDir, `${side}.csv`);
+      totals[side] = await countRows(filePath);
+      const { importId } = await registerImport(pool, { campaignId, side, filePath, sourceProfileId: sp.rows[0].id });
+      await enqueue(pool, [{ runId: null, campaignId, kind: 'import', phase: 0, params: { importId } }]);
+    }
+
+    const timeline: Timeline = { phases: Object.fromEntries(KINDS.map((k) => [k, { start: null, end: null }])), runStartedAt: null, end: null };
+    let kill: KillEvidence | null = null;
+    let runId: string | null = null;
+    let runStatus = 'running';
+    let allTerminalSince: number | null = null;
+    const deadline = opts.timeoutMs ?? 8 * 60_000;
+    const t0 = performance.now();
+    const now = (): number => Math.round(performance.now() - t0);
+    workers.push(spawnWorker(opts.dbUrl, opts.workerEnv));
+
+    for (;;) {
+      const w = workers[workers.length - 1]!;
+      if (!alive(w.child) && !w.killed) {
+        throw new Error(`worker exited unexpectedly (code ${w.child.exitCode}): ${w.logs.tail.join('\n')}`);
+      }
+      if (now() > deadline) throw new Error(`run not finished after ${deadline} ms: ${JSON.stringify(timeline)}`);
+
+      if (opts.killAfterMs !== undefined && !kill && now() >= opts.killAfterMs) {
+        const exited = once(w.child, 'exit');
+        w.killed = true;
+        w.child.kill('SIGKILL');
+        await exited;
+        const atMs = now();
+        const pid = w.child.pid!;
+        const jobs = await pool.query(
+          `SELECT id, kind, attempts, lease_until > now() AS lease_live FROM jobs
+           WHERE campaign_id = $1 AND status = 'running' AND worker_id LIKE $2 ORDER BY id`,
+          [campaignId, `${pid}-%`],
+        );
+        const imps = await pool.query(`SELECT side, status, rows_committed FROM imports WHERE campaign_id = $1 ORDER BY side`, [campaignId]);
+        kill = {
+          atMs,
+          pid,
+          runningJobs: jobs.rows.map((r) => ({ id: r.id, kind: r.kind, attempts: r.attempts, leaseLive: r.lease_live })),
+          imports: imps.rows.map((r) => ({ side: r.side, status: r.status, rowsCommitted: Number(r.rows_committed), totalRows: totals[r.side]! })),
+        };
+        workers.push(spawnWorker(opts.dbUrl, opts.workerEnv));
+        continue;
+      }
+
+      const t = now();
+      const { rows } = await pool.query(
+        `SELECT kind, count(*) FILTER (WHERE status IN ('running', 'done', 'failed')) AS started,
+                count(*) FILTER (WHERE status IN ('done', 'failed')) AS ended, count(*) AS total
+         FROM jobs WHERE campaign_id = $1 GROUP BY kind`,
+        [campaignId],
+      );
+      for (const r of rows) {
+        const p = timeline.phases[r.kind]!;
+        if (p.start === null && Number(r.started) > 0) p.start = t;
+        if (p.end === null && Number(r.ended) === Number(r.total)) p.end = t;
+      }
+
+      if (runId === null) {
+        const imps = await pool.query(`SELECT status FROM imports WHERE campaign_id = $1`, [campaignId]);
+        if (imps.rows.some((r) => r.status === 'failed')) throw new Error(`an import failed: ${w.logs.tail.join('\n')}`);
+        if (imps.rows.every((r) => r.status === 'done')) {
+          // Operator step after a load (see packages/db: "VACUUM ANALYZE after the load"). Without
+          // statistics pass 1/2 run 2-80x slower until autovacuum happens to analyze the table, which
+          // made the phase timeline (and so the chaos kill points) vary by tens of seconds.
+          await pool.query('ANALYZE transactions');
+          await markImportsDone(pool, campaignId);
+          runId = (await startRun(pool, campaignId)).runId;
+          timeline.runStartedAt = now();
+        }
+      } else {
+        const st = await pool.query(`SELECT status FROM campaign_runs WHERE id = $1`, [runId]);
+        runStatus = st.rows[0].status;
+        if (runStatus !== 'running') {
+          timeline.end = now();
+          break;
+        }
+        // R24 guard: every job terminal but the run still `running` means nobody refreshed it.
+        const pending = rows.some((r) => r.kind !== 'import' && Number(r.ended) < Number(r.total));
+        if (pending) allTerminalSince = null;
+        else if (allTerminalSince === null) allTerminalSince = t;
+        else if (t - allTerminalSince > 10_000) throw new Error(`run ${runId} stuck 'running' although all its jobs are terminal`);
+      }
+      await sleep(POLL_MS);
+    }
+    const wallMs = now();
+    await Promise.all(workers.map(stopWorker));
+
+    const att = await pool.query(
+      `SELECT kind, max(attempts) AS max, count(*) FILTER (WHERE attempts > 1) AS retried FROM jobs WHERE campaign_id = $1 GROUP BY kind`,
+      [campaignId],
+    );
+    const killedIds = kill?.runningJobs.map((j) => j.id) ?? [];
+    const fin = await pool.query(`SELECT id, kind, status, attempts FROM jobs WHERE id = ANY ($1::bigint[]) ORDER BY id`, [killedIds]);
+    const logs: LogStats = { jobFailed: 0, duplicateKeyRetries: 0, leaseLost: 0, importResumedFrom: [], tail: [] };
+    for (const w of workers) {
+      logs.jobFailed += w.logs.jobFailed;
+      logs.duplicateKeyRetries += w.logs.duplicateKeyRetries;
+      logs.leaseLost += w.logs.leaseLost;
+      logs.importResumedFrom.push(...w.logs.importResumedFrom);
+      logs.tail.push(...w.logs.tail.slice(-5));
+    }
+    return {
+      campaignId,
+      runId: runId!,
+      runStatus,
+      wallMs,
+      timeline,
+      kill,
+      recovery: {
+        restarts: workers.length - 1,
+        attemptsByKind: Object.fromEntries(att.rows.map((r) => [r.kind, { maxAttempts: r.max, retried: Number(r.retried) }])),
+        killedJobsFinal: fin.rows.map((r) => ({ id: r.id, kind: r.kind, status: r.status, attempts: r.attempts })),
+      },
+      logs,
+      snapshot: await snapshot(pool, campaignId, runId!),
+    };
+  } finally {
+    await Promise.all(workers.map(stopWorker));
+    await pool.end().catch(() => {});
+  }
+}
+
+/**
+ * Complete, order-independent result of a campaign, with natural keys (`side:external_id`) so two
+ * databases compare whatever their serial ids. Anomaly `details` hold serial ids and are not
+ * compared, except `details.reason` (pass 3) and `details.key` (duplicate).
+ */
+export async function snapshot(db: pg.Pool, campaignId: string, runId: string): Promise<Snapshot> {
+  const m = await db.query(
+    `SELECT m.pass, m.status, m.kind, m.score::text AS score,
+            array_agg(t.side || ':' || t.external_id || CASE WHEN mi.active THEN '' ELSE '!' END) AS items
+     FROM matches m JOIN match_items mi ON mi.match_id = m.id JOIN transactions t ON t.id = mi.transaction_id
+     WHERE m.campaign_id = $1 GROUP BY m.id`,
+    [campaignId],
+  );
+  const a = await db.query(
+    `SELECT a.type, a.status, coalesce(a.details->>'reason', a.details->>'key', '') AS reason,
+            (SELECT coalesce(array_agg(t.side || ':' || t.external_id), '{}') FROM unnest(a.transaction_ids) x(id)
+             JOIN transactions t ON t.id = x.id) AS items
+     FROM anomalies a WHERE a.campaign_id = $1`,
+    [campaignId],
+  );
+  const s = await db.query(
+    `SELECT imported::text, matched::text, unmatched::text, anomalies::text, match_rate::text FROM run_stats WHERE run_id = $1`,
+    [runId],
+  );
+  const c = await db.query(
+    `SELECT (SELECT count(*) FROM transactions WHERE campaign_id = $1 AND side = 'ledger')::int AS ledger,
+            (SELECT count(*) FROM transactions WHERE campaign_id = $1 AND side = 'bank')::int AS bank,
+            (SELECT count(DISTINCT (side, external_id)) FROM transactions WHERE campaign_id = $1)::int AS distinct_ids,
+            (SELECT count(*) FROM import_errors e JOIN imports i ON i.id = e.import_id WHERE i.campaign_id = $1)::int AS import_errors,
+            (SELECT status FROM campaign_runs WHERE id = $2) AS run_status,
+            (SELECT status FROM campaigns WHERE id = $1) AS campaign_status`,
+    [campaignId, runId],
+  );
+  const sorted = (xs: string[]): string => [...xs].sort().join(',');
+  return {
+    matches: m.rows.map((r) => `${sorted(r.items)}|${r.pass}|${r.status}|${r.kind}|${r.score}`).sort(),
+    anomalies: a.rows.map((r) => `${r.type}|${r.status}|${r.reason}|${sorted(r.items)}`).sort(),
+    stats: s.rows[0] ?? {},
+    counts: c.rows[0],
+  };
+}
+
+/** Differences between two snapshots; `{}` when identical. Lists are capped at 20 entries. */
+export function diffSnapshots(ref: Snapshot, got: Snapshot): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const minus = (x: string[], y: string[]): string[] => {
+    const left = new Map<string, number>();
+    for (const v of y) left.set(v, (left.get(v) ?? 0) + 1);
+    const res: string[] = [];
+    for (const v of x) {
+      const n = left.get(v) ?? 0;
+      if (n > 0) left.set(v, n - 1);
+      else res.push(v);
+    }
+    return res;
+  };
+  for (const k of ['matches', 'anomalies'] as const) {
+    const onlyRef = minus(ref[k], got[k]);
+    const onlyGot = minus(got[k], ref[k]);
+    if (onlyRef.length || onlyGot.length) {
+      out[k] = { onlyInReference: onlyRef.length, onlyInChaos: onlyGot.length, reference: onlyRef.slice(0, 20), chaos: onlyGot.slice(0, 20) };
+    }
+  }
+  for (const k of ['stats', 'counts'] as const) {
+    const keys = new Set([...Object.keys(ref[k]), ...Object.keys(got[k])]);
+    const d: Record<string, unknown> = {};
+    for (const f of keys) {
+      const r = (ref[k] as Record<string, unknown>)[f];
+      const g = (got[k] as Record<string, unknown>)[f];
+      if (r !== g) d[f] = { reference: r, chaos: g };
+    }
+    if (Object.keys(d).length) out[k] = d;
+  }
+  return out;
+}
+
+export interface ChaosOptions {
+  datasetDir: string;
+  killAfterMs: number;
+  /** Database for the chaos run (fresh, migrated). */
+  chaosDbUrl: string;
+  /** Reference run already made on an identical dataset; otherwise one is made on referenceDbUrl. */
+  reference?: PipelineResult;
+  referenceDbUrl?: string;
+  /** Extra worker env for both runs (the reference must be made with the same one). */
+  workerEnv?: Record<string, string>;
+}
+
+/**
+ * Reference run (uninterrupted, real worker process) vs chaos run on an identical dataset in
+ * another database (first worker SIGKILLed after `killAfterMs`, a second one resumes); compares
+ * the complete snapshots.
+ */
+export async function runChaos(opts: ChaosOptions): Promise<{ identical: boolean; diff: Record<string, unknown>; reference: PipelineResult; chaos: PipelineResult }> {
+  let reference = opts.reference;
+  if (!reference) {
+    if (!opts.referenceDbUrl) throw new Error('runChaos needs a reference result or a referenceDbUrl');
+    reference = await runPipeline({ dbUrl: opts.referenceDbUrl, datasetDir: opts.datasetDir, workerEnv: opts.workerEnv });
+  }
+  const chaos = await runPipeline({ dbUrl: opts.chaosDbUrl, datasetDir: opts.datasetDir, killAfterMs: opts.killAfterMs, workerEnv: opts.workerEnv });
+  const diff = diffSnapshots(reference.snapshot, chaos.snapshot);
+  return { identical: Object.keys(diff).length === 0, diff, reference, chaos };
+}
