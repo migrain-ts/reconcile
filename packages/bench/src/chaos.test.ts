@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,9 +11,11 @@ import {
   diffSnapshots,
   runChaos,
   runPipeline,
+  snapshot,
   spawnedPids,
   type KillEvidence,
   type PipelineResult,
+  type Snapshot,
   type Timeline,
 } from './chaos.js';
 import { defaultMix, generateDataset } from './generate.js';
@@ -36,11 +39,14 @@ function aliveWorkers(): number[] {
   });
 }
 
+let referenceDigest: Snapshot;
+
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'chaos-100k-'));
   await generateDataset({ seed: SEED, total: TOTAL, mix: defaultMix }, dir);
-  await withTestDb(async (_pool, url) => {
+  await withTestDb(async (pool, url) => {
     reference = await runPipeline({ dbUrl: url, datasetDir: dir, workerEnv: CHAOS_HOOK_ENV });
+    referenceDigest = await snapshot(pool, reference.campaignId, reference.runId, { digest: true });
   });
   console.log(`CHAOS reference run: ${reference.wallMs} ms, timeline ${JSON.stringify(reference.timeline)}`);
 }, 600_000);
@@ -71,6 +77,10 @@ interface Case {
   first: () => number;
   /** Non-vacuity at the kill: the dead worker was in the intended window. */
   hit: (k: KillEvidence) => boolean;
+  /** Worker processes (default 1); with more, the last spawned one is killed and replaced. */
+  workers?: number;
+  /** Compare digest snapshots (the 10M path) instead of full ones. */
+  digest?: boolean;
 }
 
 const holds = (phase: Phase) => (k: KillEvidence) => k.runningJobs.some((j) => j.kind === phase);
@@ -90,6 +100,9 @@ const CASES: Case[] = [
     first: () => window(reference.timeline, 'pass1').start + 1500,
     hit: (k) => k.runningJobs.some((j) => j.kind === 'pass1' && j.committedMatches > 0),
   },
+  // The 10M configuration (chaos-bench.ts): several worker processes, one killed during pass 3,
+  // compared by digest. Results do not depend on the worker count, so the 1-worker reference holds.
+  { name: 'pass3, 3 workers, digest', phase: 'pass3', env: CHAOS_HOOK_ENV, first: () => midpoint(reference.timeline, 'pass3'), hit: holds('pass3'), workers: 3, digest: true },
 ];
 
 const ATTEMPTS = 3;
@@ -111,6 +124,18 @@ describe('chaos on the bench dataset (100k rows total, seed 1): SIGKILL a worker
     expect(Object.keys(diffSnapshots(s, changed)).sort()).toEqual(['anomalies', 'matches', 'stats']);
   });
 
+  it('digest snapshot (10M-safe): one sha256 per list over the same sorted lines as the full snapshot', () => {
+    const s = reference.snapshot;
+    const sha = (xs: string[]): string => `sha256:${createHash('sha256').update(xs.join('\n')).digest('hex')} lines=${xs.length}`;
+    expect(referenceDigest.matches).toEqual([sha(s.matches)]);
+    expect(referenceDigest.anomalies).toEqual([sha(s.anomalies)]);
+    expect(referenceDigest.stats).toEqual(s.stats);
+    expect(referenceDigest.counts).toEqual(s.counts);
+    const changed = structuredClone(referenceDigest);
+    changed.matches = [sha(s.matches.slice(1))];
+    expect(Object.keys(diffSnapshots(referenceDigest, changed))).toEqual(['matches']);
+  });
+
   for (const c of CASES) {
     it(`kill during ${c.name}: identical results, run completed`, async () => {
       // Timings jitter by a few hundred ms on a loaded machine: when the evidence shows a miss (or
@@ -123,7 +148,8 @@ describe('chaos on the bench dataset (100k rows total, seed 1): SIGKILL a worker
         await withTestDb(async (_pool, url) => {
           let r: Awaited<ReturnType<typeof runChaos>>;
           try {
-            r = await runChaos({ datasetDir: dir, killAfterMs, chaosDbUrl: url, reference, workerEnv: c.env });
+            const ref = c.digest ? { ...reference, snapshot: referenceDigest } : reference;
+            r = await runChaos({ datasetDir: dir, killAfterMs, chaosDbUrl: url, reference: ref, workerEnv: c.env, workers: c.workers, digest: c.digest });
           } catch (e) {
             if (!(e instanceof KillNotFiredError)) throw e;
             misses.push(`attempt ${attempt}: ${e.message}`);

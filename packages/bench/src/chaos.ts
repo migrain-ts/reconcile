@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
@@ -114,19 +115,19 @@ export interface PipelineResult {
 export interface PipelineOptions {
   dbUrl: string;
   datasetDir: string;
-  /** SIGKILL the first worker this long after it was spawned, then start a second one. */
+  /** SIGKILL a worker (the last spawned one) this long after the start, then start a replacement. */
   killAfterMs?: number;
   timeoutMs?: number;
   /** Extra worker env on top of WORKER_ENV (e.g. CHAOS_HOOK_ENV). */
   workerEnv?: Record<string, string>;
-  /** Worker processes started at once (default 1; killAfterMs needs 1). Benchmark only. */
+  /** Worker processes started at once (default 1). */
   workers?: number;
   /** Every parsed JSON log line of every worker (benchmark: per-job durations). */
   onLog?: (line: Record<string, unknown>) => void;
   /** Called with each worker pid right after its spawn (benchmark: RSS sampling). */
   onSpawn?: (pid: number) => void;
-  /** Read the complete snapshot at the end (default true; the benchmark skips it). */
-  snapshot?: boolean;
+  /** Read the complete snapshot at the end (default true; the benchmark skips it); 'digest' = hashed lists (10M). */
+  snapshot?: boolean | 'digest';
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -218,8 +219,8 @@ export async function stopWorker(w: Worker, killAfterMs = 10_000): Promise<void>
 /**
  * Creates a campaign on `dbUrl`, registers both files of `datasetDir` (csvFr profile) with their
  * `import` jobs, spawns a worker, starts the run once both imports are done (what the API's
- * POST /runs does; startRun ANALYZEs transactions, R31) and waits for the run to end. With `killAfterMs` the first worker is SIGKILLed at
- * that time and a second one is started at once (it reclaims the dead worker's jobs when their
+ * POST /runs does; startRun ANALYZEs transactions, R31) and waits for the run to end. With `killAfterMs` the last spawned worker is SIGKILLed at
+ * that time and a replacement is started at once (it reclaims the dead worker's jobs when their
  * leases expire). Every child process is stopped before returning or throwing.
  */
 export async function runPipeline(opts: PipelineOptions): Promise<PipelineResult> {
@@ -254,7 +255,6 @@ export async function runPipeline(opts: PipelineOptions): Promise<PipelineResult
     const t0 = performance.now();
     const now = (): number => Math.round(performance.now() - t0);
     const nWorkers = opts.workers ?? 1;
-    if (nWorkers > 1 && opts.killAfterMs !== undefined) throw new Error('killAfterMs needs a single worker');
     const spawnOne = (): void => {
       const w = spawnWorker(opts.dbUrl, opts.workerEnv, opts.onLog);
       workers.push(w);
@@ -364,7 +364,7 @@ export async function runPipeline(opts: PipelineOptions): Promise<PipelineResult
         killedJobsFinal: fin.rows.map((r) => ({ id: r.id, kind: r.kind, status: r.status, attempts: r.attempts })),
       },
       logs,
-      snapshot: opts.snapshot === false ? { matches: [], anomalies: [], stats: {}, counts: {} } : await snapshot(pool, campaignId, runId!),
+      snapshot: opts.snapshot === false ? { matches: [], anomalies: [], stats: {}, counts: {} } : await snapshot(pool, campaignId, runId!, { digest: opts.snapshot === 'digest' }),
     };
   } finally {
     await Promise.all(workers.map(stopWorker));
@@ -377,7 +377,8 @@ export async function runPipeline(opts: PipelineOptions): Promise<PipelineResult
  * databases compare whatever their serial ids. Anomaly `details` hold serial ids and are not
  * compared, except `details.reason` (pass 3) and `details.key` (duplicate).
  */
-export async function snapshot(db: pg.Pool, campaignId: string, runId: string): Promise<Snapshot> {
+export async function snapshot(db: pg.Pool, campaignId: string, runId: string, opts: { digest?: boolean } = {}): Promise<Snapshot> {
+  if (opts.digest) return digestSnapshot(db, campaignId, runId);
   const m = await db.query(
     `SELECT m.pass, m.status, m.kind, m.score::text AS score,
             array_agg(t.side || ':' || t.external_id || CASE WHEN mi.active THEN '' ELSE '!' END) AS items
@@ -392,6 +393,56 @@ export async function snapshot(db: pg.Pool, campaignId: string, runId: string): 
      FROM anomalies a WHERE a.campaign_id = $1`,
     [campaignId],
   );
+  const sorted = (xs: string[]): string => [...xs].sort().join(',');
+  return {
+    matches: m.rows.map((r) => `${sorted(r.items)}|${r.pass}|${r.status}|${r.kind}|${r.score}`).sort(),
+    anomalies: a.rows.map((r) => `${r.type}|${r.status}|${r.reason}|${sorted(r.items)}`).sort(),
+    ...(await statsAndCounts(db, campaignId, runId)),
+  };
+}
+
+/**
+ * The same matches and anomaly lines as `snapshot`, built, sorted (byte order = JS sort order for
+ * these ASCII lines) and streamed by Postgres into one sha256 per list: a 10M campaign's ~5M match
+ * lines never sit in Node's heap. Each list becomes `['sha256:<hex> lines=<n>']`, which
+ * `diffSnapshots` compares like any list (a mismatch then shows the two digests, not the lines).
+ */
+async function digestSnapshot(db: pg.Pool, campaignId: string, runId: string): Promise<Snapshot> {
+  const item = `t.side || ':' || t.external_id`;
+  const mItem = `${item} || CASE WHEN mi.active THEN '' ELSE '!' END`;
+  const matchesSql = `SELECT line FROM (
+      SELECT string_agg(${mItem}, ',' ORDER BY (${mItem}) COLLATE "C") || '|' || m.pass || '|' || m.status || '|' || m.kind || '|' || m.score::text AS line
+      FROM matches m JOIN match_items mi ON mi.match_id = m.id JOIN transactions t ON t.id = mi.transaction_id
+      WHERE m.campaign_id = $1 GROUP BY m.id) x ORDER BY line COLLATE "C"`;
+  const anomaliesSql = `SELECT line FROM (
+      SELECT a.type || '|' || a.status || '|' || coalesce(a.details->>'reason', a.details->>'key', '') || '|' ||
+             coalesce((SELECT string_agg(${item}, ',' ORDER BY (${item}) COLLATE "C") FROM unnest(a.transaction_ids) x(id) JOIN transactions t ON t.id = x.id), '') AS line
+      FROM anomalies a WHERE a.campaign_id = $1) x ORDER BY line COLLATE "C"`;
+  const digest = async (sql: string): Promise<string> => {
+    const c = await db.connect();
+    try {
+      await c.query('BEGIN READ ONLY');
+      await c.query(`DECLARE snap NO SCROLL CURSOR FOR ${sql.replace('$1', String(BigInt(campaignId)))}`);
+      const h = createHash('sha256');
+      let n = 0;
+      for (;;) {
+        const { rows } = await c.query<{ line: string }>('FETCH 50000 FROM snap');
+        if (rows.length === 0) break;
+        for (const r of rows) h.update(n++ === 0 ? r.line : `\n${r.line}`);
+      }
+      await c.query('COMMIT');
+      return `sha256:${h.digest('hex')} lines=${n}`;
+    } catch (e) {
+      await c.query('ROLLBACK').catch(() => {});
+      throw e;
+    } finally {
+      c.release();
+    }
+  };
+  return { matches: [await digest(matchesSql)], anomalies: [await digest(anomaliesSql)], ...(await statsAndCounts(db, campaignId, runId)) };
+}
+
+async function statsAndCounts(db: pg.Pool, campaignId: string, runId: string): Promise<Pick<Snapshot, 'stats' | 'counts'>> {
   const s = await db.query(
     `SELECT imported::text, matched::text, unmatched::text, anomalies::text, match_rate::text FROM run_stats WHERE run_id = $1`,
     [runId],
@@ -405,13 +456,7 @@ export async function snapshot(db: pg.Pool, campaignId: string, runId: string): 
             (SELECT status FROM campaigns WHERE id = $1) AS campaign_status`,
     [campaignId, runId],
   );
-  const sorted = (xs: string[]): string => [...xs].sort().join(',');
-  return {
-    matches: m.rows.map((r) => `${sorted(r.items)}|${r.pass}|${r.status}|${r.kind}|${r.score}`).sort(),
-    anomalies: a.rows.map((r) => `${r.type}|${r.status}|${r.reason}|${sorted(r.items)}`).sort(),
-    stats: s.rows[0] ?? {},
-    counts: c.rows[0],
-  };
+  return { stats: s.rows[0] ?? {}, counts: c.rows[0] };
 }
 
 /** Differences between two snapshots; `{}` when identical. Lists are capped at 20 entries. */
@@ -458,20 +503,26 @@ export interface ChaosOptions {
   referenceDbUrl?: string;
   /** Extra worker env for both runs (the reference must be made with the same one). */
   workerEnv?: Record<string, string>;
+  /** Worker processes of both runs (default 1); the chaos run kills the last spawned one. */
+  workers?: number;
+  /** Compare digest snapshots (memory-safe at 10M); a given `reference` must carry a digest snapshot too. */
+  digest?: boolean;
+  timeoutMs?: number;
 }
 
 /**
- * Reference run (uninterrupted, real worker process) vs chaos run on an identical dataset in
- * another database (first worker SIGKILLed after `killAfterMs`, a second one resumes); compares
- * the complete snapshots.
+ * Reference run (uninterrupted, real worker processes) vs chaos run on an identical dataset in
+ * another database (a worker SIGKILLed after `killAfterMs`, a replacement resumes); compares
+ * the complete snapshots (or their digests).
  */
 export async function runChaos(opts: ChaosOptions): Promise<{ identical: boolean; diff: Record<string, unknown>; reference: PipelineResult; chaos: PipelineResult }> {
   let reference = opts.reference;
+  const common = { datasetDir: opts.datasetDir, workerEnv: opts.workerEnv, workers: opts.workers, timeoutMs: opts.timeoutMs, snapshot: opts.digest ? ('digest' as const) : true };
   if (!reference) {
     if (!opts.referenceDbUrl) throw new Error('runChaos needs a reference result or a referenceDbUrl');
-    reference = await runPipeline({ dbUrl: opts.referenceDbUrl, datasetDir: opts.datasetDir, workerEnv: opts.workerEnv });
+    reference = await runPipeline({ ...common, dbUrl: opts.referenceDbUrl });
   }
-  const chaos = await runPipeline({ dbUrl: opts.chaosDbUrl, datasetDir: opts.datasetDir, killAfterMs: opts.killAfterMs, workerEnv: opts.workerEnv });
+  const chaos = await runPipeline({ ...common, dbUrl: opts.chaosDbUrl, killAfterMs: opts.killAfterMs });
   const diff = diffSnapshots(reference.snapshot, chaos.snapshot);
   return { identical: Object.keys(diff).length === 0, diff, reference, chaos };
 }
