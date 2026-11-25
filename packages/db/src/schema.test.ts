@@ -50,6 +50,15 @@ describe('schema', () => {
       ]);
     }));
 
+  it('anomalies (campaign_id, status) is keyset-indexed with id for the review queue ?status=open (008)', () =>
+    withTestDb(async (pool) => {
+      const r = await pool.query(`SELECT indexdef FROM pg_indexes WHERE tablename = 'anomalies' AND indexname = 'anomalies_campaign_status_idx'`);
+      expect(r.rows).toEqual([{ indexdef: expect.stringMatching(/\(campaign_id, status, id\)$/) }]);
+      // No other index left on exactly (campaign_id, status).
+      const old = await pool.query(`SELECT indexname FROM pg_indexes WHERE tablename = 'anomalies' AND indexdef ~ '\\(campaign_id, status\\)$'`);
+      expect(old.rows).toEqual([]);
+    }));
+
   it('rejects an invalid CHECK value (23514)', () =>
     withTestDb(async (pool) => {
       await expect(

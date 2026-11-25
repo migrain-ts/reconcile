@@ -181,9 +181,9 @@ export interface AnomalyRow {
 }
 
 /**
- * One page of a campaign's anomalies: anomalies (campaign_id, [type,] id). `status` (the review queue
- * asks for `open`) is a residual filter on that range: no index has status, and open anomalies are
- * the bulk of a campaign's (only the reviewed ones are not), so few rows are skipped.
+ * One page of a campaign's anomalies: a range of anomalies (campaign_id, [type,] id), or of
+ * (campaign_id, status, id) (migration 008) for `status` alone (the review queue asks for `open`).
+ * `type` + `status` together: the type range, status as a residual filter.
  */
 export async function anomaliesPage(
   db: Db,
