@@ -50,7 +50,7 @@ Prérequis : Node 22+, pnpm 10, Docker.
 
 ```sh
 pnpm install
-docker compose up -d postgres                # Postgres 17 de développement (port 5432)
+docker compose up -d postgres                # Postgres 17.11 de développement (127.0.0.1:5432 seulement)
 # API (applique les migrations au démarrage), port 3000
 DATABASE_URL=postgres://reconcile:reconcile@localhost:5432/reconcile UPLOAD_DIR=./uploads \
   CORS_ORIGIN=http://localhost:5173 pnpm --filter @reconcile/api start
@@ -212,7 +212,7 @@ Prérequis, à vérifier avant de lancer :
 
 ```sh
 pnpm install
-docker compose up -d postgres-bench                    # Postgres 17 + config/postgres-bench.conf, 127.0.0.1:55432
+docker compose up -d postgres-bench                    # Postgres 17.11 + config/postgres-bench.conf, 127.0.0.1:55432
 pnpm bench --size 100k --assert-budgets                # ~20 s (génération du jeu, run, précision, EXPLAIN)
 pnpm bench --size 1m --assert-budgets                  # ~1 min 30
 pnpm bench --size 10m --assert-budgets                 # ~10 min : run ~6,5 min + génération, précision (~75 s), EXPLAIN (~2 min)

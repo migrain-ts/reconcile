@@ -1,8 +1,9 @@
 services:
   postgres:
-    image: postgres:17
+    # Dev only: superuser reconcile/reconcile, so the port is bound to 127.0.0.1 (never all interfaces).
+    image: postgres:17.11
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     environment:
       POSTGRES_DB: reconcile
       POSTGRES_USER: reconcile
@@ -18,7 +19,7 @@ services:
   # host port (127.0.0.1:55432 by default), so a benchmark never touches the dev database. Opt-in
   # profile: `docker compose up -d postgres-bench` (naming the service enables its profile).
   postgres-bench:
-    image: postgres:17
+    image: postgres:17.11
     profiles: ["bench"]
     container_name: reconcile-postgres-bench
     command: ["postgres", "-c", "config_file=/etc/postgresql/postgres-bench.conf"]

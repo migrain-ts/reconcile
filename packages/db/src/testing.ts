@@ -10,7 +10,7 @@ async function adminUrl(): Promise<string> {
   if (process.env[ENV]) return process.env[ENV];
   lazy ??= (async () => {
     const { PostgreSqlContainer } = await import('@testcontainers/postgresql');
-    const c = await new PostgreSqlContainer('postgres:17').start();
+    const c = await new PostgreSqlContainer('postgres:17.11').start();
     return c.getConnectionUri(); // container reaped by testcontainers' Ryuk at process exit
   })();
   return lazy;

@@ -7,3 +7,4 @@ dist/
 pnpm-debug.log*
 .DS_Store
 .bench-data/
+uploads/
