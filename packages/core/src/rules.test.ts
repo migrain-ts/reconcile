@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { defaultRuleSet, parseRuleSet } from './rules.js';
 
@@ -36,5 +37,9 @@ describe('rules', () => {
   });
   it('accepts weights summing to 1 within 1e-9', () => {
     expect(() => parseRuleSet(withFuzzy({ weights: { ...f.weights, amount: 0.35 + 1e-11 } }))).not.toThrow();
+  });
+  it('rules.ts stays browser-safe: it imports only zod (apps/web imports @reconcile/core/rules)', () => {
+    const src = readFileSync(new URL('./rules.ts', import.meta.url), 'utf8');
+    expect([...src.matchAll(/from '([^']+)'/g)].map((m) => m[1])).toEqual(['zod']);
   });
 });
