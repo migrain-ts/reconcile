@@ -17,14 +17,19 @@ const TERMINAL = new Set(['completed', 'partial', 'failed']);
  * Live progress of a run over SSE (`api.getProgress`). The stream is closed on unmount and as soon
  * as the run is terminal: the server ends it then, and a browser EventSource would reconnect.
  */
-function useRunProgress(runId: string | undefined, onTerminal: () => void): RunProgress | null {
+function useRunProgress(runId: string | undefined, onTerminal: () => void): { progress: RunProgress | null; interrupted: boolean } {
   const [progress, setProgress] = useState<RunProgress | null>(null);
+  // The browser retries a dropped stream by itself; say so until the next event arrives.
+  const [interrupted, setInterrupted] = useState(false);
   useEffect(() => {
     setProgress(null);
+    setInterrupted(false);
     if (!runId) return;
     const es = api.getProgress(runId);
+    const onError = () => setInterrupted(true);
     const onProgress = (e: MessageEvent) => {
       const p = JSON.parse(e.data) as RunProgress;
+      setInterrupted(false);
       setProgress(p);
       if (TERMINAL.has(p.status)) {
         es.close();
@@ -32,13 +37,15 @@ function useRunProgress(runId: string | undefined, onTerminal: () => void): RunP
       }
     };
     es.addEventListener('progress', onProgress);
+    es.addEventListener('error', onError);
     return () => {
       es.removeEventListener('progress', onProgress);
+      es.removeEventListener('error', onError);
       es.close();
     };
     // onTerminal only invalidates queries: a new identity must not re-subscribe.
   }, [runId]);
-  return progress;
+  return { progress, interrupted };
 }
 
 /** Current phase = the first one with unfinished jobs; the last one when every job is finished. */
@@ -56,7 +63,7 @@ function Stat({ label, value }: { label: string; value: string }) {
   );
 }
 
-function RunTracking({ runId, progress }: { runId: string; progress: RunProgress | null }) {
+function RunTracking({ runId, progress, interrupted }: { runId: string; progress: RunProgress | null; interrupted: boolean }) {
   const failed = progress?.phases.reduce((s, p) => s + p.failed, 0) ?? 0;
   const failedJobs = useQuery({
     queryKey: ['failed-jobs', runId, failed],
@@ -64,7 +71,7 @@ function RunTracking({ runId, progress }: { runId: string; progress: RunProgress
     enabled: failed > 0,
   });
 
-  if (!progress) return <p className="py-6 text-sm text-muted-foreground">Connexion au suivi en direct…</p>;
+  if (!progress) return <p className="py-6 text-sm text-muted-foreground">{interrupted ? 'Suivi interrompu, nouvelle tentative…' : 'Connexion au suivi en direct…'}</p>;
   const done = progress.phases.reduce((s, p) => s + p.done, 0);
   const total = progress.phases.reduce((s, p) => s + p.total, 0);
   const phase = currentPhase(progress);
@@ -80,6 +87,11 @@ function RunTracking({ runId, progress }: { runId: string; progress: RunProgress
           </p>
           <p className="text-sm text-muted-foreground">{RUN_STATUS[progress.status] ?? progress.status}</p>
         </div>
+        {interrupted && (
+          <p role="status" className="text-sm text-destructive">
+            Suivi interrompu, nouvelle tentative…
+          </p>
+        )}
         <Progress value={total > 0 ? (done / total) * 100 : 0} aria-label="Tâches terminées" className="h-2" />
         <p className="text-sm text-muted-foreground tabular-nums">
           {total > 0 ? `${intFmt.format(done)} tâches sur ${intFmt.format(total)} terminées (${formatRate(done, total)})` : 'Aucune tâche planifiée pour le moment'}
@@ -142,13 +154,16 @@ export function CampaignDetailPage() {
   const qc = useQueryClient();
   const campaign = useQuery({ queryKey: ['campaign', campaignId], queryFn: () => api.getCampaign(campaignId) });
   const report = useQuery({ queryKey: ['report', campaignId], queryFn: () => api.getReport(campaignId) });
-  const refresh = () => {
-    void qc.invalidateQueries({ queryKey: ['campaign', campaignId] });
-    void qc.invalidateQueries({ queryKey: ['report', campaignId] });
-    void qc.invalidateQueries({ queryKey: ['campaigns'] });
-  };
+  // Resolves once the refetches settle: returned from the run mutation's onSuccess, it keeps the
+  // action pending (button disabled) until the new campaign state is on screen.
+  const refresh = () =>
+    Promise.all([
+      qc.invalidateQueries({ queryKey: ['campaign', campaignId] }),
+      qc.invalidateQueries({ queryKey: ['report', campaignId] }),
+      qc.invalidateQueries({ queryKey: ['campaigns'] }),
+    ]);
   const runId = campaign.data?.latestRun?.id;
-  const progress = useRunProgress(runId, refresh);
+  const { progress, interrupted } = useRunProgress(runId, () => void refresh());
   const run = useMutation({
     mutationFn: (kind: 'start' | 'relaunch') => (kind === 'start' ? api.startRun(campaignId) : api.relaunch(campaignId)),
     onSuccess: refresh,
@@ -205,7 +220,7 @@ export function CampaignDetailPage() {
           </CardHeader>
           <CardContent className="p-4 sm:p-6">
             {runId ? (
-              <RunTracking runId={runId} progress={progress} />
+              <RunTracking runId={runId} progress={progress} interrupted={interrupted} />
             ) : (
               <EmptyState
                 icon={<FolderIcon className="h-5 w-5" />}

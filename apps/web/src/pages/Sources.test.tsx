@@ -83,4 +83,16 @@ describe('Sources & imports', () => {
     expect(await within(table).findByText('Relevé Crédit Agricole (CSV)')).toBeTruthy();
     expect(screen.getByText('Aucun fichier importé dans cette campagne')).toBeTruthy();
   });
+  it('clears a previous retry error before deleting the import', async () => {
+    seed([imp('12', { status: 'failed', rowsCommitted: '800' })]);
+    on('POST', '/imports/12/retry', { error: 'file_missing', code: 'FILE_MISSING', message: 'gone' }, 409);
+    on('DELETE', '/imports/12', undefined, 204);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderAt('/sources');
+    fireEvent.click(await screen.findByRole('button', { name: 'Réessayer' }));
+    expect(await screen.findByText(/Le fichier d’origine n’est plus disponible/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Supprimer' }));
+    await waitFor(() => expect(calls).toContain('DELETE /imports/12'));
+    await waitFor(() => expect(screen.queryByText(/Le fichier d’origine n’est plus disponible/)).toBeNull());
+  });
 });

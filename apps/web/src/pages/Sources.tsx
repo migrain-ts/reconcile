@@ -328,7 +328,10 @@ function ImportHistory({ campaignId }: { campaignId: string }) {
                       </Button>
                       {i.status === 'failed' && (
                         <>
-                          <Button variant="ghost" size="sm" className="h-11 sm:h-8" disabled={retry.isPending} onClick={() => retry.mutate(i.id)}>
+                          <Button variant="ghost" size="sm" className="h-11 sm:h-8" disabled={retry.isPending} onClick={() => {
+                              remove.reset();
+                              retry.mutate(i.id);
+                            }}>
                             Réessayer
                           </Button>
                           <Button
@@ -337,7 +340,9 @@ function ImportHistory({ campaignId }: { campaignId: string }) {
                             className="h-11 text-destructive hover:text-destructive sm:h-8"
                             disabled={remove.isPending}
                             onClick={() => {
-                              if (window.confirm(`Supprimer l’import « ${name} » et les transactions déjà lues ? Cette action est définitive.`)) remove.mutate(i.id);
+                              if (!window.confirm(`Supprimer l’import « ${name} » et les transactions déjà lues ? Cette action est définitive.`)) return;
+                              retry.reset();
+                              remove.mutate(i.id);
                             }}
                           >
                             Supprimer

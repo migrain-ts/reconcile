@@ -135,4 +135,37 @@ describe('CampaignDetail', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Relancer le rapprochement' }));
     expect(await screen.findByText('Un rapprochement est déjà en cours pour cette campagne.')).toBeTruthy();
   });
+  it('shows that live tracking was interrupted on an EventSource error, and clears it on the next event', async () => {
+    on('GET', '/campaigns/7', campaign('running', { id: '42', status: 'running' }));
+    on('GET', '/campaigns/7/report', report(1240, 0));
+    renderAt('/campagnes/7');
+    const es = await openStream();
+    es.emit('progress', progress());
+    es.emit('error', null);
+    expect(await screen.findByText('Suivi interrompu, nouvelle tentative…')).toBeTruthy();
+    es.emit('progress', progress());
+    await waitFor(() => expect(screen.queryByText('Suivi interrompu, nouvelle tentative…')).toBeNull());
+  });
+
+  it('keeps Relancer disabled until the campaign refetch settles (no double relaunch)', async () => {
+    let gets = 0;
+    let release!: () => void;
+    const settled = new Promise<void>((r) => (release = r));
+    on('GET', '/campaigns/7', async () => {
+      gets++;
+      if (gets > 1) await settled;
+      return new Response(JSON.stringify(campaign('completed', { id: '42', status: 'completed' })), { status: 200 });
+    });
+    on('GET', '/campaigns/7/report', report(1240, 1116));
+    on('POST', '/campaigns/7/relaunch', { runId: '43' }, 201);
+    renderAt('/campagnes/7');
+    const button = await screen.findByRole('button', { name: 'Relancer le rapprochement' });
+    fireEvent.click(button);
+    await waitFor(() => expect(gets).toBe(2));
+    fireEvent.click(button);
+    expect(button.hasAttribute('disabled') || button.getAttribute('aria-disabled') === 'true').toBe(true);
+    expect(calls.filter((c) => c === 'POST /campaigns/7/relaunch')).toHaveLength(1);
+    release();
+    await waitFor(() => expect(button.hasAttribute('disabled') || button.getAttribute('aria-disabled') === 'true').toBe(false));
+  });
 });
