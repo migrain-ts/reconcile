@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VirtualTable } from '@/components/VirtualTable';
 import { json, on, resetFakeApi } from '@/test/fakeApi';
@@ -104,4 +104,37 @@ describe('Transactions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Effacer les filtres' }));
     await waitFor(() => expect(seen.some((q) => !q.has('side') && !q.has('matched') && !q.has('currency'))).toBe(true));
   });
+
+  it('a filter change opens the new results at the top, not at the old scroll offset', async () => {
+    seed();
+    renderAt('/campagnes/7/transactions');
+    await screen.findByText('FAC-2026-5');
+    const region = () => screen.getByRole('region', { name: 'Transactions de la campagne' });
+    const before = region();
+    Object.defineProperty(before, 'scrollTop', { configurable: true, writable: true, value: 900 });
+    fireEvent.change(screen.getByLabelText('Côté'), { target: { value: 'bank' } });
+    await waitFor(() => expect(seen.some((q) => q.get('side') === 'bank')).toBe(true));
+    await waitFor(() => expect(region()).not.toBe(before));
+    expect(region().scrollTop).toBe(0);
+  });
+
+  it('a failed next page stops loading on scroll, keeps the rows and offers "Réessayer"', async () => {
+    let failing = true;
+    seed();
+    on('GET', '/campaigns/7/transactions', (url: URL) => {
+      seen.push(url.searchParams);
+      if (url.searchParams.get('cursor') !== '3') return json(200, { items: [tx(1), tx(2), tx(3)], nextCursor: '3' });
+      return failing ? json(500, { error: 'internal_error', message: 'internal server error' }) : json(200, { items: [tx(4), tx(5)], nextCursor: null });
+    });
+    renderAt('/campagnes/7/transactions');
+    const alert = await screen.findByText(/Impossible de charger la suite/, {}, { timeout: 15_000 });
+    expect(screen.getByText('FAC-2026-1')).toBeTruthy();
+    expect(screen.queryByText('Impossible de charger les transactions')).toBeNull();
+    const attempts = seen.length;
+    await new Promise((r) => setTimeout(r, 300));
+    expect(seen.length).toBe(attempts);
+    failing = false;
+    fireEvent.click(within(alert.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Réessayer' }));
+    expect(await screen.findByText('FAC-2026-5')).toBeTruthy();
+  }, 30_000);
 });

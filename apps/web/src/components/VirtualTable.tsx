@@ -43,6 +43,20 @@ interface VirtualTableProps<T extends RowData> {
   tableClassName?: string;
 }
 
+/**
+ * Keeps the scroll height of the rows not rendered. One empty cell per column with the column's
+ * classes: a colSpan would add anonymous columns to the fixed layout when some columns are hidden (phones).
+ */
+function Spacer({ height, columns }: { height: number; columns: { id: string; className?: string }[] }) {
+  return (
+    <tr aria-hidden="true" style={{ height }}>
+      {columns.map((c) => (
+        <td key={c.id} className={cn('p-0', c.className)} />
+      ))}
+    </tr>
+  );
+}
+
 export function VirtualTable<T extends RowData>({
   label,
   data,
@@ -75,16 +89,6 @@ export function VirtualTable<T extends RowData>({
   const lastIndex = items.at(-1)?.index ?? -1;
   const before = items[0]?.start ?? 0;
   const after = items.length ? virtualizer.getTotalSize() - items.at(-1)!.end : 0;
-
-  // One empty cell per column with the column's classes: a colSpan would add anonymous columns to
-  // the fixed layout when some columns are hidden (phones).
-  const Spacer = ({ height }: { height: number }) => (
-    <tr aria-hidden="true" style={{ height }}>
-      {columns.map((c) => (
-        <td key={c.id} className={cn('p-0', c.className)} />
-      ))}
-    </tr>
-  );
 
   useEffect(() => {
     if (hasMore && !loadingMore && lastIndex >= rows.length - 1 - 20) onEndReached?.();
@@ -120,7 +124,7 @@ export function VirtualTable<T extends RowData>({
           ))}
         </TableHeader>
         <TableBody>
-          {before > 0 && <Spacer height={before} />}
+          {before > 0 && <Spacer height={before} columns={columns} />}
           {items.map((v) => {
             const row = rows[v.index]!;
             return (
@@ -133,7 +137,7 @@ export function VirtualTable<T extends RowData>({
               </TableRow>
             );
           })}
-          {after > 0 && <Spacer height={after} />}
+          {after > 0 && <Spacer height={after} columns={columns} />}
         </TableBody>
       </Table>
       {loadingMore && (

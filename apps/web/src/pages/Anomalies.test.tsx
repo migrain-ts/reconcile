@@ -168,6 +168,37 @@ describe('Anomalies : file de revue', () => {
     expect(list.querySelector('[data-row-id="101"]')).not.toBeNull();
   });
 
+  it('a held key (auto-repeat) or Shift+letter decides nothing; navigation keys still work', async () => {
+    seed();
+    on('POST', '/matches/101/validate', { id: '101', status: 'validated' });
+    renderAt('/anomalies');
+    const list = await matchList();
+    const first = await rowOf(list, '101');
+    first.focus();
+    fireEvent.keyDown(first, { key: 'v', repeat: true });
+    fireEvent.keyDown(first, { key: 'V', shiftKey: true });
+    fireEvent.keyDown(first, { key: 'r', repeat: true });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls.filter((c) => c.startsWith('POST'))).toEqual([]);
+    expect(list.querySelector('[data-row-id="101"]')).not.toBeNull();
+    fireEvent.keyDown(first, { key: 'j', repeat: true });
+    expect(document.activeElement).toBe(list.querySelector('[data-row-id="102"]'));
+  });
+
+  it('once every loaded row is reviewed, the next page is loaded instead of an empty queue', async () => {
+    seed();
+    on('GET', '/campaigns/7/matches', (url: URL) =>
+      url.searchParams.get('cursor') === '101' ? json(200, { items: [MATCHES[1]], nextCursor: null }) : json(200, { items: [MATCHES[0]], nextCursor: '101' }),
+    );
+    on('POST', '/matches/101/validate', { id: '101', status: 'validated' });
+    renderAt('/anomalies');
+    const list = await matchList();
+    fireEvent.click(within(await rowOf(list, '101')).getByRole('button', { name: 'Valider' }));
+    expect(await screen.findByText('FAC-2026-0431')).toBeTruthy();
+    expect(screen.queryByText('Aucun rapprochement à valider')).toBeNull();
+    expect(calls.filter((c) => c === 'GET /campaigns/7/matches')).toHaveLength(2);
+  });
+
   it('empty queues say there is nothing to review', async () => {
     seed({ matches: [], anomalies: [] });
     renderAt('/anomalies');

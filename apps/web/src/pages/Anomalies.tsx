@@ -65,6 +65,13 @@ function useQueue<T extends { id: string }>(queryKey: unknown[], fetchPage: (cur
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
   const items = q.data?.pages.flatMap((p) => p.items) ?? [];
+  // Every loaded row reviewed but more pages exist: fetch the next one instead of looking empty
+  // (stops on an error: the queue state then offers "Réessayer").
+  const drained = q.data !== undefined && items.length === 0 && q.hasNextPage && !q.isFetchingNextPage && !q.isError;
+  const { fetchNextPage } = q;
+  useEffect(() => {
+    if (drained) void fetchNextPage();
+  }, [drained, fetchNextPage]);
   const keyRef = useRef(queryKey);
   keyRef.current = queryKey;
   const remove = useCallback(
@@ -126,7 +133,7 @@ function ReviewList<T extends { id: string }>({
 
   function onKeyDown(e: KeyboardEvent<HTMLUListElement>) {
     const target = e.target as HTMLElement;
-    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
     if (target.closest('input, textarea, select, [contenteditable="true"]')) return;
     const row = target.closest<HTMLElement>('[data-row-id]');
     if (!row) return;
@@ -136,6 +143,9 @@ function ReviewList<T extends { id: string }>({
     else if (key === 'k' || key === 'ArrowUp') focusIndex(i - 1);
     else if (key === 'Home') focusIndex(0);
     else if (key === 'End') focusIndex(ids.length - 1);
+    // Decisions: one deliberate key press each. A held key (auto-repeat) would otherwise review a
+    // chain of rows, focus moving to the next row after each removal; Shift+letter is not a shortcut.
+    else if (e.repeat || e.shiftKey) return;
     else if (!(items[i] && onShortcut(key, items[i]))) return;
     e.preventDefault();
   }
@@ -179,17 +189,36 @@ function ReviewList<T extends { id: string }>({
   );
 }
 
-function QueueFooter({ q, noun }: { q: { hasNextPage: boolean; isFetchingNextPage: boolean; fetchNextPage: () => unknown }; noun: string }) {
+interface QueueQuery {
+  isPending: boolean;
+  isError: boolean;
+  isFetchNextPageError: boolean;
+  error: unknown;
+  hasNextPage: boolean;
+  isFetchingNextPage: boolean;
+  refetch: () => unknown;
+  fetchNextPage: () => unknown;
+}
+
+/** Under a non-empty list: "Afficher plus", or the failure of the last "load more" with its retry. */
+function QueueFooter({ q, noun }: { q: QueueQuery; noun: string }) {
   if (!q.hasNextPage) return null;
   return (
-    <Button variant="secondary" className="self-start" disabled={q.isFetchingNextPage} onClick={() => void q.fetchNextPage()}>
-      {q.isFetchingNextPage ? 'Chargement…' : `Afficher plus ${noun}`}
-    </Button>
+    <div className="flex flex-col items-start gap-2">
+      {q.isFetchNextPageError && (
+        <p role="alert" className="text-sm text-destructive">
+          {errorMessage(q.error)}
+        </p>
+      )}
+      <Button variant="secondary" disabled={q.isFetchingNextPage} onClick={() => void q.fetchNextPage()}>
+        {q.isFetchingNextPage ? 'Chargement…' : q.isFetchNextPageError ? 'Réessayer' : `Afficher plus ${noun}`}
+      </Button>
+    </div>
   );
 }
 
-function QueueState({ q, emptyTitle, emptyText, icon }: { q: { isPending: boolean; isError: boolean; error: unknown; refetch: () => unknown }; emptyTitle: string; emptyText: string; icon: ReactNode }) {
-  if (q.isPending) return <p className="py-6 text-sm text-muted-foreground">Chargement…</p>;
+/** What a queue with no row to show says: loading (also while the next page of a drained queue loads), error, or empty. */
+function QueueState({ q, emptyTitle, emptyText, icon }: { q: QueueQuery; emptyTitle: string; emptyText: string; icon: ReactNode }) {
   if (q.isError) {
     return (
       <EmptyState
@@ -197,13 +226,14 @@ function QueueState({ q, emptyTitle, emptyText, icon }: { q: { isPending: boolea
         title="Impossible de charger la file"
         description={errorMessage(q.error)}
         action={
-          <Button variant="secondary" onClick={() => q.refetch()}>
+          <Button variant="secondary" onClick={() => (q.isFetchNextPageError ? q.fetchNextPage() : q.refetch())}>
             Réessayer
           </Button>
         }
       />
     );
   }
+  if (q.isPending || q.hasNextPage) return <p className="py-6 text-sm text-muted-foreground">Chargement…</p>;
   return <EmptyState icon={icon} title={emptyTitle} description={emptyText} />;
 }
 
@@ -298,7 +328,7 @@ function MatchesCard({ campaignId }: { campaignId: string }) {
             }}
           />
         )}
-        <QueueFooter q={q} noun="de rapprochements" />
+        {items.length > 0 && <QueueFooter q={q} noun="de rapprochements" />}
       </CardContent>
     </Card>
   );
@@ -398,7 +428,7 @@ function AnomaliesCard({ campaignId }: { campaignId: string }) {
             }}
           />
         )}
-        <QueueFooter q={q} noun="d’anomalies" />
+        {items.length > 0 && <QueueFooter q={q} noun="d’anomalies" />}
       </CardContent>
     </Card>
   );

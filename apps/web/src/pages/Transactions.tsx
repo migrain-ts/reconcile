@@ -88,10 +88,13 @@ export function TransactionsPage() {
     placeholderData: keepPreviousData,
   });
   const rows = useMemo(() => q.data?.pages.flatMap((p) => p.items) ?? [], [q.data]);
-  const { fetchNextPage, isPlaceholderData, isFetchingNextPage } = q;
+  const { fetchNextPage, isPlaceholderData, isFetchingNextPage, isFetchNextPageError } = q;
+  // After a failed "next page", scrolling no longer retries: the "Réessayer" line under the table does.
   const loadMore = useCallback(() => {
-    if (!isPlaceholderData) void fetchNextPage();
-  }, [fetchNextPage, isPlaceholderData]);
+    if (!isPlaceholderData && !isFetchNextPageError) void fetchNextPage();
+  }, [fetchNextPage, isPlaceholderData, isFetchNextPageError]);
+  // A new filter set remounts the table, so the new results open at the top (not at the old offset).
+  const tableKey = JSON.stringify(filters);
 
   const setFilter = (patch: Partial<TransactionsSearch>) => void navigate({ search: (s: TransactionsSearch) => ({ ...s, ...patch }) });
   const filtered = Object.values(search).some((v) => v !== undefined);
@@ -151,7 +154,7 @@ export function TransactionsPage() {
           </div>
 
           {q.isPending && <p className="py-10 text-center text-sm text-muted-foreground">Chargement des transactions…</p>}
-          {q.isError && (
+          {q.isError && !q.data && (
             <EmptyState
               role="alert"
               title="Impossible de charger les transactions"
@@ -178,6 +181,7 @@ export function TransactionsPage() {
                   : `${intFmt.format(n)} ${n > 1 ? 'lignes' : 'ligne'}, toutes chargées`}
               </p>
               <VirtualTable
+                key={tableKey}
                 label="Transactions de la campagne"
                 data={rows}
                 columns={COLUMNS}
@@ -190,6 +194,14 @@ export function TransactionsPage() {
                 className={cn('h-[calc(35rem+0.125rem)] rounded-lg border border-border transition-opacity', isPlaceholderData && 'opacity-60')}
                 tableClassName="sm:min-w-[56rem]"
               />
+              {isFetchNextPageError && (
+                <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">
+                  <span>Impossible de charger la suite. {errorMessage(q.error)}</span>
+                  <Button variant="secondary" disabled={isFetchingNextPage} onClick={() => void fetchNextPage()}>
+                    Réessayer
+                  </Button>
+                </div>
+              )}
             </>
           )}
         </CardContent>
