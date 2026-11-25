@@ -10,9 +10,11 @@ From a clean checkout (Node 22+, pnpm, Docker):
 ```sh
 pnpm install
 docker compose up -d postgres-bench      # Postgres 17, config/postgres-bench.conf, 127.0.0.1:55432
-pnpm bench --size 100k                    # ~20 s in all (run ~7 s + dataset generation, accuracy, EXPLAIN)
-pnpm bench --size 1m                      # ~1.5-2 min in all (run ~60 s + generation, accuracy, EXPLAIN)
+pnpm bench --size 100k                    # ~20 s in all (run ~6 s + dataset generation, accuracy, EXPLAIN)
+pnpm bench --size 1m                      # ~1-1.5 min in all (run ~31 s + generation, accuracy, EXPLAIN)
 pnpm bench --size 1m --assert-budgets     # exit 1 + a FAIL table if a budget of budgets.json is exceeded
+pnpm bench --size 10m --assert-budgets    # ~10 min in all (run ~6.5 min + accuracy ~75 s + EXPLAIN ~2 min)
+pnpm chaos-bench --size 10m --point pass3 --point pass1-post-commit   # ~30 min: reference + 2 kill -9 runs
 docker compose stop postgres-bench
 ```
 
@@ -56,7 +58,9 @@ each stage (an interrupted run leaves a report marked PARTIAL). Sections:
 | Hot query plans | `EXPLAIN (ANALYZE, BUFFERS)` after the run with the run's real parameters: pass jobs are REPLAYED in a rolled-back transaction (their own matches deleted first, as the job does); API read models through a proxy that explains every statement they issue |
 | Budgets | `packages/bench/budgets.json` for that size class |
 
-The 10M line of a report is a LINEAR extrapolation, never a measurement.
+Below 10M rows, the "Extrapolation" line of a report is a LINEAR extrapolation to 10M, never a measurement (a 10M run prints none: it is measured).
+
+`pnpm chaos-bench` (`src/chaos-bench.ts`, docs/ARCHITECTURE.md bench / chaos): reference run with the benchmark worker env, reduced to a sha256 digest of its sorted match and anomaly lines and dropped, then one run per kill point where a worker gets SIGKILL (`kill -9`) and a replacement resumes; report `docs/benchmarks/<date>-<size>-chaos.{md,json}` with every attempt.
 
 ## Scaling sweep after the pass-3 fix (Task 22b)
 
@@ -80,6 +84,43 @@ Pass 3 before the fix (git 200f903, same day and host): sum of jobs 7.4 s / 19.9
 between 300k and 1M, 1.07 between 1M and 3M, 1.32 between 3M and 5M (the candidate pairs per
 ledger still grow with density; only their costly scoring was cut). Details in docs/ARCHITECTURE.md
 (bench / benchmark, Task 22b).
+
+## Official reports, Task 23 (12.65 GiB VM)
+
+All at a clean tree, 4 x 1 workers, Postgres 17.11 in Docker Desktop VM 12.65 GiB / 10 CPUs,
+`config/postgres-bench.conf` unchanged, host load average 4-8 (other projects' containers running).
+
+| report | git | total wall | import rows/s | pass 1 / 2 / 3 / finalize wall | worker peak RSS | Postgres peak | DB | autoPrecision / recall / autoRecall |
+|---|---|---|---|---|---|---|---|---|
+| `2026-11-25-100k-t23` | 50f14e7 | 5.7 s | 56 180 | 0.5 / 0.5 / 2.1 / 0.7 s | 174 MB | 0.8 GB | 81 MB | 1.0000 / 0.9840 / 0.8148 |
+| `2026-11-25-1m-t23` | 50f14e7 | 30.6 s | 82 665 | 3.1 / 1.6 / 7.0 / 6.6 s | 216 MB | 0.9 GB | 692 MB | 1.0000 / 0.9852 / 0.8131 |
+| `2026-11-25-10m-measure` (first 10M run, source of the 10M budgets) | 50f14e7 | 6 min 19 s | 75 673 | 32.6 / 21.1 / 115.3 / 77.4 s | 273 MB | 5.2 GB | 6.6 GB | 1.0000 / 0.9845 / 0.8121 |
+| **`2026-11-25-10m`** (official, `--assert-budgets`: all ok) | f4277c2 | **6 min 27 s** | **77 592** | 34.9 / 21.9 / 115.1 / 84.7 s | **306 MB** | 5.1 GB | 6.6 GB | **1.0000 / 0.9845 / 0.8121** |
+| `2026-11-25-10m-chaos` | f4277c2 | reference 383 s; kill -9 in pass 3 -> 448 s, after a pass-1 COMMIT -> 470 s | | | | | | `identical === true` both (digests of 4 185 325 match / 2 064 886 anomaly lines) |
+
+f4277c2 = 50f14e7 + the 10M budgets (no engine or harness change). These are the only 10M runs of
+Task 23 (plus the chaos reference, a third uninterrupted 10M run of 383 s). autoRecall is the
+dataset's ceiling, not a loss: every exact/amountDiff/dateShift unit is auto-matched at every size
+and fuzzyLabel/oneToMany are never auto by design (details in docs/ARCHITECTURE.md, Task 23).
+
+Per-pass curves, sum of job durations (wall window), 4 workers; 300k/3M/5M from the Task 22b sweep:
+
+| rows | pass 1 | pass 2 | pass 3 | finalize | total wall |
+|---|---|---|---|---|---|
+| 100k | 1.3 s (0.5) | 0.4 s (0.5) | 4.8 s (2.1) | 0.7 s | 5.7 s |
+| 300k | 3.5 s (1.1) | 1.3 s (0.6) | 9.8 s (3.2) | 1.8 s | 10.8 s |
+| 1M | 11.1 s (3.1) | 4.2 s (1.6) | 24.3 s (7.0) | 6.6 s | 30.6 s |
+| 3M | 36.4 s (10.1) | 16.3 s (4.9) | 78.6 s (20.5) | 24.0 s | 96.1 s |
+| 5M | 59.4 s (15.5) | 33.1 s (9.1) | 153.6 s (39.0) | 35.6 s | 2 min 42 s |
+| 10M | 135.4 s (34.9) | 84.9 s (21.9) | 454.3 s (115.1) | 84.7 s | 6 min 27 s |
+
+10M per side (`--per-side`, 21M rows, extensible objective, no budget): `2026-11-25-10m-per-side`
+(76491e0) and `2026-11-25-10m-per-side-run2` (a5bfc15, adds the pass-3 anomaly causes): completed in
+25 min 4 s / 21 min 43 s, import 64 072 / 63 534 rows/s, pass 3 wall 848 / 682 s, finalize 210 / 170 s,
+worker peak RSS 344 / 336 MB, Postgres peak 5.7 / 5.6 GB, DB 14.0 GB. Identical results in both runs:
+autoPrecision 1.0000, recall 0.9584, proposedPrecision 0.9788, and 365 621 `oversized_block` +
+47 208 `oversized_group` anomalies (ledgers above `maxBlockSize` 2000 are left unmatched for review):
+the 10M-per-side results differ in nature from 10M total (see docs/ARCHITECTURE.md, Task 23).
 
 ## Caveats
 
