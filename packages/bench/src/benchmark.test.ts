@@ -266,7 +266,14 @@ describe('committed budgets (packages/bench/budgets.json)', () => {
   });
 
   it('pass on the committed official reports', () => {
-    for (const [size, f] of [['100k', '2026-11-25-100k.json'], ['1m', '2026-11-25-1m.json']] as const) {
+    // 12.65 GiB profile (Task 23): the reports the budgets were derived from
+    for (const [size, f] of [
+      ['100k', '2026-11-25-100k-t23.json'],
+      ['100k', 'sweep/2026-11-25-100k-t22b.json'],
+      ['1m', '2026-11-25-1m-t23.json'],
+      ['1m', 'sweep/2026-11-25-1m-t22b.json'],
+      ['10m', '2026-11-25-10m-measure.json'],
+    ] as const) {
       const rows = checkBudgets(budgetMetrics(report(f)), budgets, size)!;
       expect(rows.filter((r) => !r.ok), `${size}: ${formatBudgetTable(rows)}`).toEqual([]);
     }
