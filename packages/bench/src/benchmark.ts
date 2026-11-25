@@ -347,6 +347,8 @@ async function main(): Promise<void> {
     // 4. the product path
     const timings: JobTiming[] = [];
     let finalizeLog: Record<string, unknown> | null = null;
+    // pass-3 counters from its `pass3 done` log lines (each one is an anomaly of type 'ambiguous', details.reason tells which)
+    const p3Counts = { ambiguous: 0, oversizedBlocks: 0, oversizedGroups: 0 };
     const t0 = Date.now();
     let res;
     try {
@@ -369,6 +371,7 @@ async function main(): Promise<void> {
           if (mm && typeof ms === 'number' && typeof l.time === 'number') {
             timings.push({ kind: mm[1]!, jobId: String(l.jobId), end: l.time, ms });
             if (mm[1] === 'finalize') finalizeLog = l;
+            if (mm[1] === 'pass3') for (const k of Object.keys(p3Counts) as (keyof typeof p3Counts)[]) p3Counts[k] += Number(l[k] ?? 0);
           }
           if (msg === 'import done' || msg === 'finalize done') log(`${msg} job ${String(l.jobId)}`);
         },
@@ -579,6 +582,7 @@ async function main(): Promise<void> {
       'finalize: WAL written during its window': fin2?.walBytes === null || !fin2 ? null : `${(fin2.walBytes / 2 ** 20).toFixed(0)} MB`,
       'pass 3: peak worker RSS while pass-3 jobs ran (vs 200 MB test bound)': p3mem ? `${p3mem.toFixed(0)} MB` : null,
       'import throughput with all indexes present (overall)': `${r.import.overallRowsPerSec} rows/s`,
+      'pass 3: anomalies of type ambiguous by cause: near-tie ambiguity / oversized_block (> maxBlockSize candidates) / oversized_group (sum of pass-3 job logs)': `${p3Counts.ambiguous} / ${p3Counts.oversizedBlocks} / ${p3Counts.oversizedGroups}`,
       'duplicate anomalies vs truth duplicate copies': `${r.counts.anomaliesByType.duplicate ?? 0} flagged / ${Math.round((c.duplicate ?? 0) / 3)} truth copies`,
       'orphan anomalies vs truth orphan rows': `ledger ${r.counts.anomaliesByType.orphan_ledger ?? 0} / ${c.orphanLedger ?? 0}, bank ${r.counts.anomaliesByType.orphan_bank ?? 0} / ${c.orphanBank ?? 0} (extras = rows the engine leaves unmatched by design: ambiguous units, missed fuzzyLabel)`,
     });
