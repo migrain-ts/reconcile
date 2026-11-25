@@ -1,0 +1,1529 @@
+{
+  "meta": {
+    "date": "2026-11-25T20:29:12.134Z",
+    "gitSha": "76491e0e4807f205abe277396d21d327462732e4",
+    "gitDirty": false,
+    "command": "pnpm bench --size 10m --per-side",
+    "node": "v26.5.0",
+    "pnpm": "10.14.0",
+    "size": "10m",
+    "perSide": true,
+    "seed": 1,
+    "totalRows": 21000000,
+    "workers": 4,
+    "concurrency": 1,
+    "workerEnv": {
+      "WORKER_CONCURRENCY": "1",
+      "WORKER_LEASE_SECONDS": "60",
+      "WORKER_POLL_MS": "500",
+      "WORKER_MAX_ATTEMPTS": "3",
+      "IMPORT_BATCH_SIZE": "20000",
+      "WORKER_METRICS_PORT": "off",
+      "LOG_LEVEL": "info"
+    },
+    "database": "postgres://reconcile:***@127.0.0.1:55432/reconcile",
+    "postgresMode": "docker container reconcile-postgres-bench",
+    "complete": true,
+    "loadAvg": {
+      "start": 3.38427734375,
+      "end": 3.7802734375
+    }
+  },
+  "hardware": {
+    "cpu": "Apple M1 Max",
+    "cores": 10,
+    "ramGb": 32,
+    "disk": "Apple Fabric, SSD, 192 GiB free of 926 GiB",
+    "postgresVersion": "17.11 (Debian 17.11-1.pgdg13+2)",
+    "dockerLimits": "Docker Desktop 28.4.0 VM: 10 CPUs, 12.65 GiB; reconcile-postgres-bench: container memory limit none (VM bound), cpus none (VM bound), shm 1024 MiB",
+    "pgSettings": {
+      "autovacuum": "on",
+      "checkpoint_timeout": "15min [configuration file]",
+      "default_statistics_target": "100",
+      "dynamic_shared_memory_type": "posix [configuration file]",
+      "effective_cache_size": "3GB [configuration file]",
+      "effective_io_concurrency": "1",
+      "fsync": "on",
+      "full_page_writes": "on",
+      "jit": "on",
+      "listen_addresses": "* [configuration file]",
+      "log_timezone": "UTC [configuration file]",
+      "maintenance_work_mem": "512MB [configuration file]",
+      "max_connections": "100 [configuration file]",
+      "max_parallel_workers_per_gather": "2",
+      "max_wal_size": "8GB [configuration file]",
+      "max_worker_processes": "8",
+      "min_wal_size": "1GB [configuration file]",
+      "random_page_cost": "4",
+      "shared_buffers": "1GB [configuration file]",
+      "synchronous_commit": "on",
+      "wal_buffers": "16MB",
+      "work_mem": "32MB [configuration file]"
+    }
+  },
+  "dataset": {
+    "dir": "packages/bench/.bench-data/10m-per-side-seed1",
+    "reused": false,
+    "genSeconds": 23.98540775,
+    "ledgerRows": 10849951,
+    "bankRows": 10150049,
+    "counts": {
+      "exact": 11547510,
+      "amountDiff": 1261166,
+      "dateShift": 1261540,
+      "fuzzyLabel": 2940090,
+      "oneToMany": 839629,
+      "ambiguous": 210267,
+      "duplicate": 629013,
+      "orphanLedger": 1155713,
+      "orphanBank": 1155072
+    }
+  },
+  "import": {
+    "wallMs": 327757,
+    "perSide": [
+      {
+        "side": "ledger",
+        "rows": 10849951,
+        "ms": 320944,
+        "rowsPerSec": 33806
+      },
+      {
+        "side": "bank",
+        "rows": 10150049,
+        "ms": 320438,
+        "rowsPerSec": 31676
+      }
+    ],
+    "overallRowsPerSec": 64072
+  },
+  "run": {
+    "status": "completed",
+    "startRunMs": 11286,
+    "runWallMs": 1182687,
+    "totalWallMs": 1503895,
+    "jobFailed": 0,
+    "leaseLost": 0
+  },
+  "passes": [
+    {
+      "kind": "pass1",
+      "jobs": 64,
+      "windowMs": 66219,
+      "sumJobMs": 257509,
+      "medianJobMs": 3652,
+      "maxJobMs": 7584,
+      "rowsResolved": 11966852,
+      "matches": 5983426,
+      "walBytes": 5789947816
+    },
+    {
+      "kind": "pass2",
+      "jobs": 26,
+      "windowMs": 46822,
+      "sumJobMs": 181016,
+      "medianJobMs": 6547,
+      "maxJobMs": 10206,
+      "rowsResolved": 2522706,
+      "matches": 1261353,
+      "walBytes": 1497970688
+    },
+    {
+      "kind": "pass3",
+      "jobs": 26,
+      "windowMs": 848145,
+      "sumJobMs": 3374419,
+      "medianJobMs": 136847.5,
+      "maxJobMs": 169620,
+      "rowsResolved": 3085120,
+      "matches": 1337298,
+      "walBytes": 1694279680
+    },
+    {
+      "kind": "finalize",
+      "jobs": 1,
+      "windowMs": 209893,
+      "sumJobMs": 209893,
+      "medianJobMs": 209893,
+      "maxJobMs": 209893,
+      "rowsResolved": 3221972,
+      "matches": null,
+      "walBytes": 2837595016
+    }
+  ],
+  "jobs": [
+    {
+      "kind": "pass1",
+      "jobId": "3",
+      "end": 1795638923417,
+      "ms": 7183,
+      "start": 1795638916234
+    },
+    {
+      "kind": "pass1",
+      "jobId": "6",
+      "end": 1795638923875,
+      "ms": 7416,
+      "start": 1795638916459
+    },
+    {
+      "kind": "pass1",
+      "jobId": "5",
+      "end": 1795638923909,
+      "ms": 7536,
+      "start": 1795638916373
+    },
+    {
+      "kind": "pass1",
+      "jobId": "4",
+      "end": 1795638923957,
+      "ms": 7584,
+      "start": 1795638916373
+    },
+    {
+      "kind": "pass1",
+      "jobId": "7",
+      "end": 1795638926843,
+      "ms": 3422,
+      "start": 1795638923421
+    },
+    {
+      "kind": "pass1",
+      "jobId": "9",
+      "end": 1795638928197,
+      "ms": 4281,
+      "start": 1795638923916
+    },
+    {
+      "kind": "pass1",
+      "jobId": "10",
+      "end": 1795638928854,
+      "ms": 4891,
+      "start": 1795638923963
+    },
+    {
+      "kind": "pass1",
+      "jobId": "8",
+      "end": 1795638928950,
+      "ms": 5070,
+      "start": 1795638923880
+    },
+    {
+      "kind": "pass1",
+      "jobId": "11",
+      "end": 1795638930362,
+      "ms": 3512,
+      "start": 1795638926850
+    },
+    {
+      "kind": "pass1",
+      "jobId": "12",
+      "end": 1795638932578,
+      "ms": 4372,
+      "start": 1795638928206
+    },
+    {
+      "kind": "pass1",
+      "jobId": "14",
+      "end": 1795638933306,
+      "ms": 4096,
+      "start": 1795638929210
+    },
+    {
+      "kind": "pass1",
+      "jobId": "13",
+      "end": 1795638933600,
+      "ms": 4434,
+      "start": 1795638929166
+    },
+    {
+      "kind": "pass1",
+      "jobId": "15",
+      "end": 1795638933916,
+      "ms": 3546,
+      "start": 1795638930370
+    },
+    {
+      "kind": "pass1",
+      "jobId": "16",
+      "end": 1795638936043,
+      "ms": 3457,
+      "start": 1795638932586
+    },
+    {
+      "kind": "pass1",
+      "jobId": "17",
+      "end": 1795638937223,
+      "ms": 3907,
+      "start": 1795638933316
+    },
+    {
+      "kind": "pass1",
+      "jobId": "18",
+      "end": 1795638937734,
+      "ms": 4128,
+      "start": 1795638933606
+    },
+    {
+      "kind": "pass1",
+      "jobId": "19",
+      "end": 1795638937849,
+      "ms": 3926,
+      "start": 1795638933923
+    },
+    {
+      "kind": "pass1",
+      "jobId": "20",
+      "end": 1795638940946,
+      "ms": 4895,
+      "start": 1795638936051
+    },
+    {
+      "kind": "pass1",
+      "jobId": "21",
+      "end": 1795638942210,
+      "ms": 4981,
+      "start": 1795638937229
+    },
+    {
+      "kind": "pass1",
+      "jobId": "22",
+      "end": 1795638943828,
+      "ms": 6088,
+      "start": 1795638937740
+    },
+    {
+      "kind": "pass1",
+      "jobId": "23",
+      "end": 1795638943921,
+      "ms": 6065,
+      "start": 1795638937856
+    },
+    {
+      "kind": "pass1",
+      "jobId": "24",
+      "end": 1795638945207,
+      "ms": 4225,
+      "start": 1795638940982
+    },
+    {
+      "kind": "pass1",
+      "jobId": "25",
+      "end": 1795638945821,
+      "ms": 3600,
+      "start": 1795638942221
+    },
+    {
+      "kind": "pass1",
+      "jobId": "27",
+      "end": 1795638947708,
+      "ms": 3778,
+      "start": 1795638943930
+    },
+    {
+      "kind": "pass1",
+      "jobId": "26",
+      "end": 1795638948111,
+      "ms": 4274,
+      "start": 1795638943837
+    },
+    {
+      "kind": "pass1",
+      "jobId": "28",
+      "end": 1795638948997,
+      "ms": 3783,
+      "start": 1795638945214
+    },
+    {
+      "kind": "pass1",
+      "jobId": "29",
+      "end": 1795638949265,
+      "ms": 3437,
+      "start": 1795638945828
+    },
+    {
+      "kind": "pass1",
+      "jobId": "30",
+      "end": 1795638951334,
+      "ms": 3615,
+      "start": 1795638947719
+    },
+    {
+      "kind": "pass1",
+      "jobId": "31",
+      "end": 1795638951781,
+      "ms": 3662,
+      "start": 1795638948119
+    },
+    {
+      "kind": "pass1",
+      "jobId": "32",
+      "end": 1795638952887,
+      "ms": 3881,
+      "start": 1795638949006
+    },
+    {
+      "kind": "pass1",
+      "jobId": "33",
+      "end": 1795638952914,
+      "ms": 3642,
+      "start": 1795638949272
+    },
+    {
+      "kind": "pass1",
+      "jobId": "34",
+      "end": 1795638954752,
+      "ms": 3407,
+      "start": 1795638951345
+    },
+    {
+      "kind": "pass1",
+      "jobId": "35",
+      "end": 1795638955196,
+      "ms": 3407,
+      "start": 1795638951789
+    },
+    {
+      "kind": "pass1",
+      "jobId": "37",
+      "end": 1795638956602,
+      "ms": 3682,
+      "start": 1795638952920
+    },
+    {
+      "kind": "pass1",
+      "jobId": "36",
+      "end": 1795638957040,
+      "ms": 4147,
+      "start": 1795638952893
+    },
+    {
+      "kind": "pass1",
+      "jobId": "38",
+      "end": 1795638958045,
+      "ms": 3275,
+      "start": 1795638954770
+    },
+    {
+      "kind": "pass1",
+      "jobId": "39",
+      "end": 1795638958757,
+      "ms": 3555,
+      "start": 1795638955202
+    },
+    {
+      "kind": "pass1",
+      "jobId": "40",
+      "end": 1795638960157,
+      "ms": 3548,
+      "start": 1795638956609
+    },
+    {
+      "kind": "pass1",
+      "jobId": "41",
+      "end": 1795638960813,
+      "ms": 3766,
+      "start": 1795638957047
+    },
+    {
+      "kind": "pass1",
+      "jobId": "42",
+      "end": 1795638961628,
+      "ms": 3577,
+      "start": 1795638958051
+    },
+    {
+      "kind": "pass1",
+      "jobId": "43",
+      "end": 1795638962484,
+      "ms": 3717,
+      "start": 1795638958767
+    },
+    {
+      "kind": "pass1",
+      "jobId": "44",
+      "end": 1795638963910,
+      "ms": 3747,
+      "start": 1795638960163
+    },
+    {
+      "kind": "pass1",
+      "jobId": "45",
+      "end": 1795638964564,
+      "ms": 3744,
+      "start": 1795638960820
+    },
+    {
+      "kind": "pass1",
+      "jobId": "46",
+      "end": 1795638965341,
+      "ms": 3707,
+      "start": 1795638961634
+    },
+    {
+      "kind": "pass1",
+      "jobId": "47",
+      "end": 1795638965921,
+      "ms": 3351,
+      "start": 1795638962570
+    },
+    {
+      "kind": "pass1",
+      "jobId": "48",
+      "end": 1795638967240,
+      "ms": 3323,
+      "start": 1795638963917
+    },
+    {
+      "kind": "pass1",
+      "jobId": "49",
+      "end": 1795638968003,
+      "ms": 3434,
+      "start": 1795638964569
+    },
+    {
+      "kind": "pass1",
+      "jobId": "50",
+      "end": 1795638968838,
+      "ms": 3491,
+      "start": 1795638965347
+    },
+    {
+      "kind": "pass1",
+      "jobId": "51",
+      "end": 1795638969162,
+      "ms": 3230,
+      "start": 1795638965932
+    },
+    {
+      "kind": "pass1",
+      "jobId": "52",
+      "end": 1795638970356,
+      "ms": 3110,
+      "start": 1795638967246
+    },
+    {
+      "kind": "pass1",
+      "jobId": "53",
+      "end": 1795638971352,
+      "ms": 3337,
+      "start": 1795638968015
+    },
+    {
+      "kind": "pass1",
+      "jobId": "55",
+      "end": 1795638972665,
+      "ms": 3487,
+      "start": 1795638969178
+    },
+    {
+      "kind": "pass1",
+      "jobId": "54",
+      "end": 1795638972668,
+      "ms": 3820,
+      "start": 1795638968848
+    },
+    {
+      "kind": "pass1",
+      "jobId": "56",
+      "end": 1795638973732,
+      "ms": 3368,
+      "start": 1795638970364
+    },
+    {
+      "kind": "pass1",
+      "jobId": "57",
+      "end": 1795638974597,
+      "ms": 3238,
+      "start": 1795638971359
+    },
+    {
+      "kind": "pass1",
+      "jobId": "59",
+      "end": 1795638975892,
+      "ms": 3215,
+      "start": 1795638972677
+    },
+    {
+      "kind": "pass1",
+      "jobId": "58",
+      "end": 1795638976242,
+      "ms": 3566,
+      "start": 1795638972676
+    },
+    {
+      "kind": "pass1",
+      "jobId": "60",
+      "end": 1795638976836,
+      "ms": 3097,
+      "start": 1795638973739
+    },
+    {
+      "kind": "pass1",
+      "jobId": "61",
+      "end": 1795638977781,
+      "ms": 3178,
+      "start": 1795638974603
+    },
+    {
+      "kind": "pass1",
+      "jobId": "62",
+      "end": 1795638979534,
+      "ms": 3635,
+      "start": 1795638975899
+    },
+    {
+      "kind": "pass1",
+      "jobId": "63",
+      "end": 1795638979789,
+      "ms": 3540,
+      "start": 1795638976249
+    },
+    {
+      "kind": "pass1",
+      "jobId": "64",
+      "end": 1795638980591,
+      "ms": 3749,
+      "start": 1795638976842
+    },
+    {
+      "kind": "pass1",
+      "jobId": "65",
+      "end": 1795638981250,
+      "ms": 3461,
+      "start": 1795638977789
+    },
+    {
+      "kind": "pass1",
+      "jobId": "66",
+      "end": 1795638982453,
+      "ms": 2913,
+      "start": 1795638979540
+    },
+    {
+      "kind": "pass2",
+      "jobId": "67",
+      "end": 1795638987718,
+      "ms": 5261,
+      "start": 1795638982457
+    },
+    {
+      "kind": "pass2",
+      "jobId": "68",
+      "end": 1795638992664,
+      "ms": 10052,
+      "start": 1795638982612
+    },
+    {
+      "kind": "pass2",
+      "jobId": "69",
+      "end": 1795638992959,
+      "ms": 10192,
+      "start": 1795638982767
+    },
+    {
+      "kind": "pass2",
+      "jobId": "70",
+      "end": 1795638993018,
+      "ms": 10206,
+      "start": 1795638982812
+    },
+    {
+      "kind": "pass2",
+      "jobId": "71",
+      "end": 1795638995991,
+      "ms": 8269,
+      "start": 1795638987722
+    },
+    {
+      "kind": "pass2",
+      "jobId": "74",
+      "end": 1795639000568,
+      "ms": 7545,
+      "start": 1795638993023
+    },
+    {
+      "kind": "pass2",
+      "jobId": "72",
+      "end": 1795639001007,
+      "ms": 8338,
+      "start": 1795638992669
+    },
+    {
+      "kind": "pass2",
+      "jobId": "73",
+      "end": 1795639001253,
+      "ms": 8290,
+      "start": 1795638992963
+    },
+    {
+      "kind": "pass2",
+      "jobId": "75",
+      "end": 1795639003649,
+      "ms": 7650,
+      "start": 1795638995999
+    },
+    {
+      "kind": "pass2",
+      "jobId": "76",
+      "end": 1795639008410,
+      "ms": 7835,
+      "start": 1795639000575
+    },
+    {
+      "kind": "pass2",
+      "jobId": "77",
+      "end": 1795639009239,
+      "ms": 8227,
+      "start": 1795639001012
+    },
+    {
+      "kind": "pass2",
+      "jobId": "78",
+      "end": 1795639009397,
+      "ms": 8137,
+      "start": 1795639001260
+    },
+    {
+      "kind": "pass2",
+      "jobId": "79",
+      "end": 1795639009753,
+      "ms": 6085,
+      "start": 1795639003668
+    },
+    {
+      "kind": "pass2",
+      "jobId": "80",
+      "end": 1795639015112,
+      "ms": 5354,
+      "start": 1795639009758
+    },
+    {
+      "kind": "pass2",
+      "jobId": "81",
+      "end": 1795639016227,
+      "ms": 6324,
+      "start": 1795639009903
+    },
+    {
+      "kind": "pass2",
+      "jobId": "82",
+      "end": 1795639016371,
+      "ms": 6448,
+      "start": 1795639009923
+    },
+    {
+      "kind": "pass2",
+      "jobId": "83",
+      "end": 1795639016489,
+      "ms": 6237,
+      "start": 1795639010252
+    },
+    {
+      "kind": "pass2",
+      "jobId": "84",
+      "end": 1795639020992,
+      "ms": 5874,
+      "start": 1795639015118
+    },
+    {
+      "kind": "pass2",
+      "jobId": "85",
+      "end": 1795639022702,
+      "ms": 6471,
+      "start": 1795639016231
+    },
+    {
+      "kind": "pass2",
+      "jobId": "87",
+      "end": 1795639023117,
+      "ms": 6623,
+      "start": 1795639016494
+    },
+    {
+      "kind": "pass2",
+      "jobId": "86",
+      "end": 1795639023222,
+      "ms": 6844,
+      "start": 1795639016378
+    },
+    {
+      "kind": "pass2",
+      "jobId": "88",
+      "end": 1795639027148,
+      "ms": 6148,
+      "start": 1795639021000
+    },
+    {
+      "kind": "pass2",
+      "jobId": "92",
+      "end": 1795639027601,
+      "ms": 448,
+      "start": 1795639027153
+    },
+    {
+      "kind": "pass2",
+      "jobId": "89",
+      "end": 1795639028795,
+      "ms": 6081,
+      "start": 1795639022714
+    },
+    {
+      "kind": "pass2",
+      "jobId": "90",
+      "end": 1795639029148,
+      "ms": 6025,
+      "start": 1795639023123
+    },
+    {
+      "kind": "pass2",
+      "jobId": "91",
+      "end": 1795639029279,
+      "ms": 6052,
+      "start": 1795639023227
+    },
+    {
+      "kind": "pass3",
+      "jobId": "93",
+      "end": 1795639029291,
+      "ms": 8,
+      "start": 1795639029283
+    },
+    {
+      "kind": "pass3",
+      "jobId": "94",
+      "end": 1795639196019,
+      "ms": 166724,
+      "start": 1795639029295
+    },
+    {
+      "kind": "pass3",
+      "jobId": "95",
+      "end": 1795639196492,
+      "ms": 167186,
+      "start": 1795639029306
+    },
+    {
+      "kind": "pass3",
+      "jobId": "96",
+      "end": 1795639196492,
+      "ms": 166843,
+      "start": 1795639029649
+    },
+    {
+      "kind": "pass3",
+      "jobId": "97",
+      "end": 1795639199283,
+      "ms": 169620,
+      "start": 1795639029663
+    },
+    {
+      "kind": "pass3",
+      "jobId": "100",
+      "end": 1795639322577,
+      "ms": 126079,
+      "start": 1795639196498
+    },
+    {
+      "kind": "pass3",
+      "jobId": "101",
+      "end": 1795639330108,
+      "ms": 130819,
+      "start": 1795639199289
+    },
+    {
+      "kind": "pass3",
+      "jobId": "98",
+      "end": 1795639333131,
+      "ms": 137104,
+      "start": 1795639196027
+    },
+    {
+      "kind": "pass3",
+      "jobId": "99",
+      "end": 1795639333131,
+      "ms": 136633,
+      "start": 1795639196498
+    },
+    {
+      "kind": "pass3",
+      "jobId": "105",
+      "end": 1795639451231,
+      "ms": 118094,
+      "start": 1795639333137
+    },
+    {
+      "kind": "pass3",
+      "jobId": "102",
+      "end": 1795639457445,
+      "ms": 134862,
+      "start": 1795639322583
+    },
+    {
+      "kind": "pass3",
+      "jobId": "104",
+      "end": 1795639461077,
+      "ms": 127943,
+      "start": 1795639333134
+    },
+    {
+      "kind": "pass3",
+      "jobId": "103",
+      "end": 1795639461077,
+      "ms": 130965,
+      "start": 1795639330112
+    },
+    {
+      "kind": "pass3",
+      "jobId": "106",
+      "end": 1795639598141,
+      "ms": 137062,
+      "start": 1795639461079
+    },
+    {
+      "kind": "pass3",
+      "jobId": "108",
+      "end": 1795639598622,
+      "ms": 137323,
+      "start": 1795639461299
+    },
+    {
+      "kind": "pass3",
+      "jobId": "109",
+      "end": 1795639601191,
+      "ms": 139719,
+      "start": 1795639461472
+    },
+    {
+      "kind": "pass3",
+      "jobId": "107",
+      "end": 1795639601192,
+      "ms": 140113,
+      "start": 1795639461079
+    },
+    {
+      "kind": "pass3",
+      "jobId": "110",
+      "end": 1795639733980,
+      "ms": 135833,
+      "start": 1795639598147
+    },
+    {
+      "kind": "pass3",
+      "jobId": "111",
+      "end": 1795639733981,
+      "ms": 135353,
+      "start": 1795639598628
+    },
+    {
+      "kind": "pass3",
+      "jobId": "113",
+      "end": 1795639735010,
+      "ms": 133813,
+      "start": 1795639601197
+    },
+    {
+      "kind": "pass3",
+      "jobId": "112",
+      "end": 1795639736493,
+      "ms": 135296,
+      "start": 1795639601197
+    },
+    {
+      "kind": "pass3",
+      "jobId": "116",
+      "end": 1795639875827,
+      "ms": 140811,
+      "start": 1795639735016
+    },
+    {
+      "kind": "pass3",
+      "jobId": "117",
+      "end": 1795639875827,
+      "ms": 139328,
+      "start": 1795639736499
+    },
+    {
+      "kind": "pass3",
+      "jobId": "118",
+      "end": 1795639875839,
+      "ms": 7,
+      "start": 1795639875832
+    },
+    {
+      "kind": "pass3",
+      "jobId": "114",
+      "end": 1795639877425,
+      "ms": 143439,
+      "start": 1795639733986
+    },
+    {
+      "kind": "pass3",
+      "jobId": "115",
+      "end": 1795639877428,
+      "ms": 143442,
+      "start": 1795639733986
+    },
+    {
+      "kind": "finalize",
+      "jobId": "119",
+      "end": 1795640087325,
+      "ms": 209893,
+      "start": 1795639877432
+    }
+  ],
+  "finalizeSteps": {
+    "residue": 67387,
+    "dupCopies": 66055,
+    "duplicates": 1691,
+    "orphans": 26374,
+    "currencyDiff": 6939,
+    "matchDiffs": 32679,
+    "counts": 6813,
+    "analyze": 987,
+    "totalMs": 209893
+  },
+  "memory": {
+    "processes": [
+      {
+        "role": "harness",
+        "pid": 90101,
+        "peakRssMb": 311.546875,
+        "peakByKind": {
+          "import": 307,
+          "pass1": 78.390625,
+          "pass2": 81.609375,
+          "pass3": 102.984375,
+          "finalize": 102.984375
+        }
+      },
+      {
+        "role": "worker 1",
+        "pid": 90647,
+        "peakRssMb": 332.078125,
+        "peakByKind": {
+          "import": 185.84375,
+          "pass1": 160.890625,
+          "pass2": 160.9375,
+          "pass3": 332.078125,
+          "finalize": 180.78125
+        }
+      },
+      {
+        "role": "worker 2",
+        "pid": 90648,
+        "peakRssMb": 343.765625,
+        "peakByKind": {
+          "import": 90.453125,
+          "pass1": 72.28125,
+          "pass2": 72.421875,
+          "pass3": 343.765625,
+          "finalize": 182.296875
+        }
+      },
+      {
+        "role": "worker 3",
+        "pid": 90649,
+        "peakRssMb": 272.28125,
+        "peakByKind": {
+          "import": 91.640625,
+          "pass1": 70.640625,
+          "pass2": 70.8125,
+          "pass3": 272.28125,
+          "finalize": 174.578125
+        }
+      },
+      {
+        "role": "worker 4",
+        "pid": 90650,
+        "peakRssMb": 325.828125,
+        "peakByKind": {
+          "import": 245.34375,
+          "pass1": 181.1875,
+          "pass2": 181.1875,
+          "pass3": 325.828125,
+          "finalize": 178.640625
+        }
+      }
+    ],
+    "postgresPeakMb": 5721.088,
+    "postgresSource": "docker stats MemUsage of reconcile-postgres-bench (container cgroup: backends + shared buffers + page cache charged to it)",
+    "samples": 2874
+  },
+  "db": {
+    "databaseBytes": 15047145139,
+    "transactions": 21000000,
+    "relations": [
+      {
+        "name": "transactions",
+        "kind": "table",
+        "table": "transactions",
+        "bytes": 4210130944
+      },
+      {
+        "name": "transactions_pass1_idx",
+        "kind": "index",
+        "table": "transactions",
+        "bytes": 2078416896
+      },
+      {
+        "name": "transactions_pass2_idx",
+        "kind": "index",
+        "table": "transactions",
+        "bytes": 1505263616
+      },
+      {
+        "name": "transactions_campaign_side_idx",
+        "kind": "index",
+        "table": "transactions",
+        "bytes": 1182973952
+      },
+      {
+        "name": "match_items",
+        "kind": "table",
+        "table": "match_items",
+        "bytes": 1058979840
+      },
+      {
+        "name": "anomalies",
+        "kind": "table",
+        "table": "anomalies",
+        "bytes": 882925568
+      },
+      {
+        "name": "matches",
+        "kind": "table",
+        "table": "matches",
+        "bytes": 809975808
+      },
+      {
+        "name": "transactions_pkey",
+        "kind": "index",
+        "table": "transactions",
+        "bytes": 565346304
+      },
+      {
+        "name": "match_items_active_tx_uq",
+        "kind": "index",
+        "table": "match_items",
+        "bytes": 517128192
+      },
+      {
+        "name": "matches_campaign_status_idx",
+        "kind": "index",
+        "table": "matches",
+        "bytes": 386736128
+      },
+      {
+        "name": "match_items_match_idx",
+        "kind": "index",
+        "table": "match_items",
+        "bytes": 386662400
+      },
+      {
+        "name": "anomalies_campaign_type_idx",
+        "kind": "index",
+        "table": "anomalies",
+        "bytes": 370794496
+      },
+      {
+        "name": "matches_campaign_id_idx",
+        "kind": "index",
+        "table": "matches",
+        "bytes": 296951808
+      },
+      {
+        "name": "anomalies_campaign_status_idx",
+        "kind": "index",
+        "table": "anomalies",
+        "bytes": 210190336
+      },
+      {
+        "name": "matches_pkey",
+        "kind": "index",
+        "table": "matches",
+        "bytes": 206553088
+      },
+      {
+        "name": "anomalies_campaign_id_idx",
+        "kind": "index",
+        "table": "anomalies",
+        "bytes": 163266560
+      },
+      {
+        "name": "anomalies_pkey",
+        "kind": "index",
+        "table": "anomalies",
+        "bytes": 116277248
+      },
+      {
+        "name": "matches_job_idx",
+        "kind": "index",
+        "table": "matches",
+        "bytes": 55738368
+      },
+      {
+        "name": "anomalies_job_idx",
+        "kind": "index",
+        "table": "anomalies",
+        "bytes": 34168832
+      },
+      {
+        "name": "jobs",
+        "kind": "table",
+        "table": "jobs",
+        "bytes": 90112
+      },
+      {
+        "name": "jobs_claim_idx",
+        "kind": "index",
+        "table": "jobs",
+        "bytes": 40960
+      },
+      {
+        "name": "rule_sets",
+        "kind": "table",
+        "table": "rule_sets",
+        "bytes": 16384
+      },
+      {
+        "name": "rule_sets_name_version_key",
+        "kind": "index",
+        "table": "rule_sets",
+        "bytes": 16384
+      },
+      {
+        "name": "rule_sets_pkey",
+        "kind": "index",
+        "table": "rule_sets",
+        "bytes": 16384
+      },
+      {
+        "name": "campaigns_pkey",
+        "kind": "index",
+        "table": "campaigns",
+        "bytes": 16384
+      },
+      {
+        "name": "campaign_runs_campaign_idx",
+        "kind": "index",
+        "table": "campaign_runs",
+        "bytes": 16384
+      },
+      {
+        "name": "campaign_runs_pkey",
+        "kind": "index",
+        "table": "campaign_runs",
+        "bytes": 16384
+      },
+      {
+        "name": "source_profiles_name_key",
+        "kind": "index",
+        "table": "source_profiles",
+        "bytes": 16384
+      },
+      {
+        "name": "source_profiles_pkey",
+        "kind": "index",
+        "table": "source_profiles",
+        "bytes": 16384
+      },
+      {
+        "name": "imports_campaign_id_side_sha256_key",
+        "kind": "index",
+        "table": "imports",
+        "bytes": 16384
+      },
+      {
+        "name": "imports_pkey",
+        "kind": "index",
+        "table": "imports",
+        "bytes": 16384
+      },
+      {
+        "name": "jobs_run_idx",
+        "kind": "index",
+        "table": "jobs",
+        "bytes": 16384
+      },
+      {
+        "name": "jobs_pkey",
+        "kind": "index",
+        "table": "jobs",
+        "bytes": 16384
+      },
+      {
+        "name": "run_stats_pkey",
+        "kind": "index",
+        "table": "run_stats",
+        "bytes": 16384
+      },
+      {
+        "name": "imports",
+        "kind": "table",
+        "table": "imports",
+        "bytes": 16384
+      },
+      {
+        "name": "schema_migrations",
+        "kind": "table",
+        "table": "schema_migrations",
+        "bytes": 16384
+      },
+      {
+        "name": "schema_migrations_pkey",
+        "kind": "index",
+        "table": "schema_migrations",
+        "bytes": 16384
+      },
+      {
+        "name": "campaign_runs",
+        "kind": "table",
+        "table": "campaign_runs",
+        "bytes": 16384
+      },
+      {
+        "name": "source_profiles",
+        "kind": "table",
+        "table": "source_profiles",
+        "bytes": 16384
+      },
+      {
+        "name": "campaigns",
+        "kind": "table",
+        "table": "campaigns",
+        "bytes": 16384
+      },
+      {
+        "name": "import_errors_pkey",
+        "kind": "index",
+        "table": "import_errors",
+        "bytes": 8192
+      },
+      {
+        "name": "run_stats",
+        "kind": "table",
+        "table": "run_stats",
+        "bytes": 8192
+      },
+      {
+        "name": "import_errors_import_id_idx",
+        "kind": "index",
+        "table": "import_errors",
+        "bytes": 8192
+      },
+      {
+        "name": "import_errors",
+        "kind": "table",
+        "table": "import_errors",
+        "bytes": 8192
+      }
+    ]
+  },
+  "counts": {
+    "matchesByPassStatus": {
+      "pass1:auto": 5983426,
+      "pass2:auto": 1261353,
+      "pass3:proposed": 1337298
+    },
+    "anomaliesByType": {
+      "ambiguous": 482680,
+      "amount_diff": 630583,
+      "date_gap": 630770,
+      "duplicate": 209671,
+      "orphan_bank": 1553959,
+      "orphan_ledger": 1668013
+    }
+  },
+  "checks": {
+    "months DISTINCT query at startRun (EXPLAIN ANALYZE after the run)": "5388 ms",
+    "finalize orphans insert: FK trigger time (replay)": "anomalies_campaign_id_fkey 8198 ms / 3221972 calls of 28525 ms",
+    "startRun call (product ANALYZE transactions + months + plan + enqueue)": "11286 ms",
+    "ANALYZE transactions alone (re-run after the run, whole table)": "474 ms",
+    "finalize: job duration": "209893 ms",
+    "finalize: anomalies inserted in its transaction (excl. pass-3 ambiguous)": 4692996,
+    "finalize: WAL written during its window": "2706 MB",
+    "pass 3: peak worker RSS while pass-3 jobs ran (vs 200 MB test bound)": "344 MB",
+    "import throughput with all indexes present (overall)": "64072 rows/s",
+    "duplicate anomalies vs truth duplicate copies": "209671 flagged / 209671 truth copies",
+    "orphan anomalies vs truth orphan rows": "ledger 1668013 / 1155713, bank 1553959 / 1155072 (extras = rows the engine leaves unmatched by design: ambiguous units, missed fuzzyLabel)"
+  },
+  "explain": [
+    {
+      "name": "startRun months DISTINCT",
+      "note": "The months query of startRunIn (inside the run-start transaction).",
+      "executionMs": 5388.192,
+      "plan": "Unique  (cost=711723.42..711898.85 rows=736 width=32) (actual time=5384.995..5387.837 rows=26 loops=1)\n  Buffers: shared hit=16 read=513786\n  ->  Gather Merge  (cost=711723.42..711895.17 rows=1472 width=32) (actual time=5384.994..5387.822 rows=78 loops=1)\n        Workers Planned: 2\n        Workers Launched: 2\n        Buffers: shared hit=16 read=513786\n        ->  Sort  (cost=710723.40..710725.24 rows=736 width=32) (actual time=5374.898..5374.900 rows=26 loops=3)\n              Sort Key: (to_char(date_trunc('month'::text, (booked_on)::timestamp with time zone), 'YYYY-MM-DD'::text))\n              Sort Method: quicksort  Memory: 25kB\n              Buffers: shared hit=16 read=513786\n              Worker 0:  Sort Method: quicksort  Memory: 25kB\n              Worker 1:  Sort Method: quicksort  Memory: 25kB\n              ->  HashAggregate  (cost=710675.47..710688.35 rows=736 width=32) (actual time=5374.857..5374.863 rows=26 loops=3)\n                    Group Key: to_char(date_trunc('month'::text, (booked_on)::timestamp with time zone), 'YYYY-MM-DD'::text)\n                    Batches: 1  Memory Usage: 49kB\n                    Buffers: shared read=513786\n                    Worker 0:  Batches: 1  Memory Usage: 49kB\n                    Worker 1:  Batches: 1  Memory Usage: 49kB\n                    ->  Parallel Seq Scan on transactions  (cost=0.00..688798.86 rows=8750643 width=32) (actual time=65.761..4419.603 rows=7000000 loops=3)\n                          Filter: (campaign_id = '1'::bigint)\n                          Buffers: shared read=513786\nPlanning:\n  Buffers: shared hit=2 read=1\nPlanning Time: 0.064 ms\nJIT:\n  Functions: 25\n  Options: Inlining true, Optimization true, Expressions true, Deforming true\n  Timing: Generation 1.051 ms (Deform 0.336 ms), Inlining 115.617 ms, Optimization 45.228 ms, Emission 35.157 ms, Total 197.053 ms\nExecution Time: 5388.192 ms"
+    },
+    {
+      "name": "pass 1 bucket 1 (slowest pass-1 job, 7584 ms in the run)",
+      "note": "Replay of the job statement (PASS1_SQL) in a rolled-back transaction after deleting its own auto matches; rows matched by later passes stay excluded.",
+      "executionMs": 4892.747,
+      "plan": "Insert on match_items  (cost=2847217.61..2847217.66 rows=0 width=0) (actual time=3457.774..3457.781 rows=0 loops=1)\n  Buffers: shared hit=2711305 read=72770 dirtied=61555 written=22074\n  CTE p\n    ->  Subquery Scan on s  (cost=2847217.58..2847217.59 rows=1 width=24) (actual time=2240.161..2274.328 rows=90658 loops=1)\n          Buffers: shared hit=1436488 read=72285 dirtied=1 written=19149\n          ->  Sort  (cost=2847217.58..2847217.59 rows=1 width=16) (actual time=2239.560..2245.167 rows=90658 loops=1)\n                Sort Key: t.id\n                Sort Method: quicksort  Memory: 5906kB\n                Buffers: shared hit=1345822 read=72281 written=19149\n                ->  Merge Join  (cost=19.02..2847217.57 rows=1 width=16) (actual time=3.120..2223.423 rows=90658 loops=1)\n                      Merge Cond: ((t.currency = t_1.currency) AND (t.amount_minor = t_1.amount_minor) AND (t.reference_norm = t_1.reference_norm) AND (t.booked_on = t_1.booked_on))\n                      Join Filter: (((row_number() OVER (?)) = (row_number() OVER (?))) AND (NOT (ANY ((t.id = (hashed SubPlan 1).col1) AND (t_1.id = (hashed SubPlan 1).col2)))))\n                      Rows Removed by Join Filter: 3080\n                      Buffers: shared hit=1345822 read=72281 written=19149\n                      ->  WindowAgg  (cost=0.56..1449717.05 rows=74463 width=41) (actual time=1.194..1345.668 rows=114841 loops=1)\n                            Buffers: shared hit=725262 read=40297 written=10779\n                            ->  Index Only Scan using transactions_pass1_idx on transactions t  (cost=0.56..1447855.47 rows=74463 width=33) (actual time=1.189..1294.043 rows=114841 loops=1)\n                                  Index Cond: ((campaign_id = '1'::bigint) AND (side = 'ledger'::text) AND (bucket = '1'::smallint))\n                                  Filter: ((reference_norm <> ''::text) AND (NOT EXISTS(SubPlan 2)))\n                                  Rows Removed by Filter: 49034\n                                  Heap Fetches: 5\n                                  Buffers: shared hit=725262 read=40297 written=10779\n                                  SubPlan 2\n                                    ->  Index Only Scan using match_items_active_tx_uq on match_items mi  (cost=0.44..8.46 rows=1 width=4) (actual time=0.007..0.007 rows=0 loops=152301)\n                                          Index Cond: (transaction_id = t.id)\n                                          Heap Fetches: 100089\n                                          Buffers: shared hit=575767 read=38279 written=10030\n                      ->  Materialize  (cost=0.56..1396021.02 rows=71695 width=41) (actual time=0.814..811.787 rows=111045 loops=1)\n                            Buffers: shared hit=620560 read=31980 written=8370\n                            ->  WindowAgg  (cost=0.56..1395841.78 rows=71695 width=41) (actual time=0.813..789.010 rows=107965 loops=1)\n                                  Buffers: shared hit=620560 read=31980 written=8370\n                                  ->  Index Only Scan using transactions_pass1_idx on transactions t_1  (cost=0.56..1394049.40 rows=71695 width=33) (actual time=0.810..743.397 rows=107965 loops=1)\n                                        Index Cond: ((campaign_id = '1'::bigint) AND (side = 'bank'::text) AND (bucket = '1'::smallint))\n                                        Filter: ((reference_norm <> ''::text) AND (NOT EXISTS(SubPlan 3)))\n                                        Rows Removed by Filter: 46002\n                                        Heap Fetches: 2\n                                        Buffers: shared hit=620560 read=31980 written=8370\n                                        SubPlan 3\n                                          ->  Index Only Scan using match_items_active_tx_uq on match_items mi_1  (cost=0.44..8.46 rows=1 width=4) (actual time=0.005..0.005 rows=0 loops=127365)\n                                                Index Cond: (transaction_id = t_1.id)\n                                                Heap Fetches: 90814\n                                                Buffers: shared hit=476214 read=30161 written=7696\n                      SubPlan 1\n                        ->  Nested Loop  (cost=1.44..17.89 rows=1 width=16) (actual time=1.102..1.104 rows=0 loops=1)\n                              Buffers: shared read=4\n                              ->  Nested Loop  (cost=1.00..17.09 rows=1 width=24) (actual time=1.102..1.103 rows=0 loops=1)\n                                    Buffers: shared read=4\n                                    ->  Index Only Scan using matches_campaign_status_idx on matches rm  (cost=0.56..8.58 rows=1 width=8) (actual time=1.101..1.101 rows=0 loops=1)\n                                          Index Cond: ((campaign_id = '1'::bigint) AND (status = 'rejected'::text))\n                                          Heap Fetches: 0\n                                          Buffers: shared read=4\n                                    ->  Index Scan using match_items_match_idx on match_items rl  (cost=0.44..8.50 rows=1 width=16) (never executed)\n                                          Index Cond: (match_id = rm.id)\n                                          Filter: (side = 'ledger'::text)\n                              ->  Index Scan using match_items_match_idx on match_items rb  (cost=0.44..0.79 rows=1 width=16) (never executed)\n                                    Index Cond: (match_id = rl.match_id)\n                                    Filter: (side = 'bank'::text)\n  CTE m\n    ->  Insert on matches  (cost=0.00..0.02 rows=0 width=0) (actual time=428.694..428.694 rows=0 loops=1)\n          Buffers: shared hit=913975 read=11 dirtied=2527 written=3273\n          ->  CTE Scan on p p_2  (cost=0.00..0.02 rows=1 width=112) (actual time=0.001..9.121 rows=90658 loops=1)\n  ->  Append  (cost=0.00..0.05 rows=2 width=57) (actual time=2240.165..2312.052 rows=181316 loops=1)\n        Buffers: shared hit=1436488 read=72285 dirtied=1 written=19149\n        ->  CTE Scan on p  (cost=0.00..0.02 rows=1 width=57) (actual time=2240.164..2291.169 rows=90658 loops=1)\n              Buffers: shared hit=1436488 read=72285 dirtied=1 written=19149\n        ->  CTE Scan on p p_1  (cost=0.00..0.02 rows=1 width=57) (actual time=0.002..8.248 rows=90658 loops=1)\nPlanning:\n  Buffers: shared hit=110 read=5\nPlanning Time: 0.898 ms\nTrigger for constraint matches_campaign_id_fkey on matches: time=227.160 calls=90658\nTrigger for constraint matches_run_id_fkey on matches: time=223.327 calls=90658\nTrigger for constraint match_items_match_id_fkey on match_items: time=541.296 calls=181316\nExecution Time: 4892.747 ms"
+    },
+    {
+      "name": "pass 2 month 2024-06-01 (slowest pass-2 job, 10206 ms in the run)",
+      "note": "Replay of PASS2_SQL as above.",
+      "executionMs": 5949.304,
+      "plan": "Insert on match_items  (cost=53652140.45..54496030.50 rows=0 width=0) (actual time=5126.108..5126.118 rows=0 loops=1)\n  Buffers: shared hit=4497110 read=11211 dirtied=4262 written=7326\n  CTE p\n    ->  Subquery Scan on s  (cost=52133140.51..53272389.93 rows=16877801 width=24) (actual time=4614.182..4656.893 rows=52010 loops=1)\n          Buffers: shared hit=3765542 read=10943 written=4967\n          ->  Subquery Scan on r  (cost=52133140.51..53230195.43 rows=16877801 width=16) (actual time=4614.165..4641.593 rows=52010 loops=1)\n                Filter: r.own\n                Buffers: shared hit=3713532 read=10943 written=4967\n                ->  WindowAgg  (cost=52133140.51..52892639.41 rows=33755602 width=33) (actual time=4614.164..4636.944 rows=52010 loops=1)\n                      Filter: ((count(*) OVER (?)) = 1)\n                      Run Condition: (count(*) OVER (?) = 1)\n                      Buffers: shared hit=3713532 read=10943 written=4967\n                      ->  Sort  (cost=52133138.36..52217527.37 rows=33755602 width=28) (actual time=4614.157..4618.057 rows=52010 loops=1)\n                            Sort Key: t.id\n                            Sort Method: quicksort  Memory: 3974kB\n                            Buffers: shared hit=3713532 read=10943 written=4967\n                            ->  WindowAgg  (cost=46513880.21..47104600.64 rows=33755602 width=28) (actual time=4590.186..4606.723 rows=52010 loops=1)\n                                  Run Condition: (count(*) OVER (?) = 1)\n                                  Buffers: shared hit=3713532 read=10943 written=4967\n                                  ->  Sort  (cost=46513877.60..46598266.61 rows=33755602 width=20) (actual time=4590.178..4592.918 rows=52010 loops=1)\n                                        Sort Key: t_1.id\n                                        Sort Method: quicksort  Memory: 3568kB\n                                        Buffers: shared hit=3713532 read=10943 written=4967\n                                        ->  Merge Join  (cost=9699981.03..41600717.37 rows=33755602 width=20) (actual time=4515.145..4583.443 rows=52010 loops=1)\n                                              Merge Cond: ((t_1.currency = t.currency) AND (t_1.reference_norm = t.reference_norm))\n                                              Join Filter: ((NOT (ANY ((t.id = (hashed SubPlan 3).col1) AND (t_1.id = (hashed SubPlan 3).col2)))) AND (abs((t.booked_on - t_1.booked_on)) <= 3) AND (abs(((t.amount_minor)::numeric - (t_1.amount_minor)::numeric)) <= GREATEST('100'::numeric, (abs((t.amount_minor)::numeric) * '0'::numeric))))\n                                              Buffers: shared hit=3713532 read=10943 written=4967\n                                              ->  Sort  (cost=4401416.11..4401980.16 rows=225619 width=33) (actual time=1948.569..1954.018 rows=108115 loops=1)\n                                                    Sort Key: t_1.currency, t_1.reference_norm\n                                                    Sort Method: quicksort  Memory: 8985kB\n                                                    Buffers: shared hit=1542969 read=5059 written=971\n                                                    ->  Index Only Scan using transactions_pass2_idx on transactions t_1  (cost=0.56..4381354.60 rows=225619 width=33) (actual time=0.817..1754.407 rows=108115 loops=1)\n                                                          Index Cond: ((campaign_id = '1'::bigint) AND (side = 'bank'::text) AND (booked_on >= '2024-05-29'::date) AND (booked_on < '2024-07-04'::date))\n                                                          Filter: ((reference_norm <> ''::text) AND (NOT EXISTS(SubPlan 2)))\n                                                          Rows Removed by Filter: 392115\n                                                          Heap Fetches: 11\n                                                          Buffers: shared hit=1542969 read=5059 written=971\n                                                          SubPlan 2\n                                                            ->  Index Only Scan using match_items_active_tx_uq on match_items mi_1  (cost=0.44..8.46 rows=1 width=4) (actual time=0.002..0.002 rows=1 loops=414276)\n                                                                  Index Cond: (transaction_id = t_1.id)\n                                                                  Heap Fetches: 57249\n                                                                  Buffers: shared hit=1542387 read=739 written=293\n                                              ->  Sort  (cost=5298546.94..5299225.91 rows=271587 width=33) (actual time=2566.499..2573.683 rows=144837 loops=1)\n                                                    Sort Key: t.currency, t.reference_norm\n                                                    Sort Method: quicksort  Memory: 14065kB\n                                                    Buffers: shared hit=2170561 read=5882 written=3996\n                                                    ->  Index Only Scan using transactions_pass2_idx on transactions t  (cost=0.56..5274034.78 rows=271587 width=33) (actual time=0.663..2289.788 rows=144837 loops=1)\n                                                          Index Cond: ((campaign_id = '1'::bigint) AND (side = 'ledger'::text) AND (booked_on >= '2024-05-26'::date) AND (booked_on < '2024-07-07'::date))\n                                                          Filter: ((reference_norm <> ''::text) AND (NOT EXISTS(SubPlan 1)))\n                                                          Rows Removed by Filter: 478298\n                                                          Heap Fetches: 24\n                                                          Buffers: shared hit=2170561 read=5882 written=3996\n                                                          SubPlan 1\n                                                            ->  Index Only Scan using match_items_active_tx_uq on match_items mi  (cost=0.44..8.46 rows=1 width=4) (actual time=0.002..0.002 rows=1 loops=578660)\n                                                                  Index Cond: (transaction_id = t.id)\n                                                                  Heap Fetches: 77482\n                                                                  Buffers: shared hit=2169875 read=433 written=147\n                                              SubPlan 3\n                                                ->  Nested Loop  (cost=1.44..17.97 rows=1 width=16) (actual time=0.053..0.054 rows=0 loops=1)\n                                                      Buffers: shared hit=2 read=2\n                                                      ->  Nested Loop  (cost=1.00..17.09 rows=1 width=24) (actual time=0.053..0.053 rows=0 loops=1)\n                                                            Buffers: shared hit=2 read=2\n                                                            ->  Index Only Scan using matches_campaign_status_idx on matches rm  (cost=0.56..8.58 rows=1 width=8) (actual time=0.052..0.053 rows=0 loops=1)\n                                                                  Index Cond: ((campaign_id = '1'::bigint) AND (status = 'rejected'::text))\n                                                                  Heap Fetches: 0\n                                                                  Buffers: shared hit=2 read=2\n                                                            ->  Index Scan using match_items_match_idx on match_items rl  (cost=0.44..8.50 rows=1 width=16) (never executed)\n                                                                  Index Cond: (match_id = rm.id)\n                                                                  Filter: (side = 'ledger'::text)\n                                                      ->  Index Scan using match_items_match_idx on match_items rb  (cost=0.44..0.87 rows=1 width=16) (never executed)\n                                                            Index Cond: (match_id = rl.match_id)\n                                                            Filter: (side = 'bank'::text)\n  CTE m\n    ->  Insert on matches  (cost=0.00..379750.52 rows=0 width=0) (actual time=242.723..242.723 rows=0 loops=1)\n          Buffers: shared hit=524339 read=1 dirtied=1441 written=2736\n          ->  CTE Scan on p p_2  (cost=0.00..379750.52 rows=16877801 width=112) (actual time=0.002..5.341 rows=52010 loops=1)\n  ->  Append  (cost=0.00..843890.05 rows=33755602 width=57) (actual time=4614.184..4678.675 rows=104020 loops=1)\n        Buffers: shared hit=3765542 read=10943 written=4967\n        ->  CTE Scan on p  (cost=0.00..337556.02 rows=16877801 width=57) (actual time=4614.184..4666.837 rows=52010 loops=1)\n              Buffers: shared hit=3765542 read=10943 written=4967\n        ->  CTE Scan on p p_1  (cost=0.00..337556.02 rows=16877801 width=57) (actual time=0.001..4.577 rows=52010 loops=1)\nPlanning:\n  Buffers: shared hit=857\nPlanning Time: 2.102 ms\nTrigger for constraint matches_campaign_id_fkey on matches: time=130.753 calls=52010\nTrigger for constraint matches_run_id_fkey on matches: time=128.108 calls=52010\nTrigger for constraint match_items_match_id_fkey on match_items: time=313.004 calls=104020\nExecution Time: 5949.304 ms"
+    },
+    {
+      "name": "pass 3 ledger cursor, month 2024-08-01 (slowest pass-3 job, 169620 ms in the run)",
+      "note": "LEDGER_CURSOR_SQL run to completion (the job FETCHes it 1000 rows at a time), after deleting the job's own matches.",
+      "executionMs": 15269.348,
+      "plan": "Sort  (cost=4430221.48..4430787.81 rows=226533 width=110) (actual time=15252.961..15260.430 rows=153089 loops=1)\n  Sort Key: t.currency, t.booked_on, t.id\n  Sort Method: quicksort  Memory: 22070kB\n  Buffers: shared hit=1815489 read=336740 written=46572\n  ->  Index Scan using transactions_pass2_idx on transactions t  (cost=0.56..4410072.09 rows=226533 width=110) (actual time=0.313..15040.088 rows=153089 loops=1)\n        Index Cond: ((campaign_id = '1'::bigint) AND (side = 'ledger'::text) AND (booked_on >= '2024-08-01'::date) AND (booked_on < '2024-09-01'::date))\n        Filter: (NOT EXISTS(SubPlan 1))\n        Rows Removed by Filter: 306922\n        Buffers: shared hit=1815489 read=336740 written=46572\n        SubPlan 1\n          ->  Index Only Scan using match_items_active_tx_uq on match_items mi  (cost=0.44..8.46 rows=1 width=4) (actual time=0.003..0.003 rows=1 loops=460011)\n                Index Cond: (transaction_id = t.id)\n                Heap Fetches: 77439\n                Buffers: shared hit=1716739 read=10641 written=1068\nPlanning:\n  Buffers: shared hit=30 read=5 written=5\nPlanning Time: 1.081 ms\nExecution Time: 15269.348 ms"
+    },
+    {
+      "name": "pass 3 bank window EUR 2024-08-08..2024-08-22",
+      "note": "BANK_WINDOW_SQL over one full 2w+1 = 15-day window (the job reads it incrementally, a day at a time after the first window).",
+      "executionMs": 7445.125,
+      "plan": "Incremental Sort  (cost=2881.20..2121233.30 rows=85246 width=110) (actual time=547.095..7442.252 rows=47999 loops=1)\n  Sort Key: t.booked_on, t.id\n  Presorted Key: t.booked_on\n  Full-sort Groups: 15  Sort Method: quicksort  Average Memory: 31kB  Peak Memory: 31kB\n  Pre-sorted Groups: 15  Sort Method: quicksort  Average Memory: 430kB  Peak Memory: 433kB\n  Buffers: shared hit=635034 read=194451 written=10122\n  ->  Index Scan using transactions_pass2_idx on transactions t  (cost=0.56..2117230.86 rows=85246 width=110) (actual time=1.194..7419.898 rows=47999 loops=1)\n        Index Cond: ((campaign_id = '1'::bigint) AND (side = 'bank'::text) AND (booked_on >= '2024-08-08'::date) AND (booked_on <= '2024-08-22'::date))\n        Filter: ((currency = 'EUR'::text) AND (NOT EXISTS(SubPlan 1)))\n        Rows Removed by Filter: 160034\n        Buffers: shared hit=635034 read=194451 written=10122\n        SubPlan 1\n          ->  Index Only Scan using match_items_active_tx_uq on match_items mi  (cost=0.44..8.46 rows=1 width=4) (actual time=0.004..0.004 rows=1 loops=166623)\n                Index Cond: (transaction_id = t.id)\n                Heap Fetches: 22916\n                Buffers: shared hit=590297 read=35039 written=1320\nPlanning Time: 0.106 ms\nExecution Time: 7445.125 ms"
+    },
+    {
+      "name": "finalize residue",
+      "note": "RESIDUE_SQL (CREATE TEMP TABLE AS), planner guard on, as in the job.",
+      "executionMs": 69072.092,
+      "plan": "Index Only Scan using transactions_pass2_idx on transactions t  (cost=0.56..178672055.92 rows=10500772 width=39) (actual time=2.422..68047.136 rows=3425322 loops=1)\n  Index Cond: (campaign_id = '1'::bigint)\n  Filter: (NOT EXISTS(SubPlan 1))\n  Rows Removed by Filter: 17574678\n  Heap Fetches: 691\n  Buffers: shared hit=77713307 read=241155 dirtied=1677 written=80468\n  SubPlan 1\n    ->  Index Only Scan using match_items_active_tx_uq on match_items mi  (cost=0.44..8.46 rows=1 width=4) (actual time=0.002..0.002 rows=1 loops=21000000)\n          Index Cond: (transaction_id = t.id)\n          Heap Fetches: 2006758\n          Buffers: shared hit=77689267 read=58846 dirtied=1677 written=24148\nPlanning Time: 0.194 ms\nExecution Time: 69072.092 ms"
+    },
+    {
+      "name": "finalize duplicate copies",
+      "note": "DUPLICATES_TEMP_SQL.",
+      "executionMs": 68755.893,
+      "plan": "Unique  (cost=11777500.09..11843208.09 rows=200 width=56) (actual time=68596.522..68629.881 rows=209671 loops=1)\n  Buffers: shared hit=223 read=1027455, temp read=409618 written=409757\n  ->  Sort  (cost=11777500.09..11810354.09 rows=13141600 width=56) (actual time=68596.520..68607.964 rows=209671 loops=1)\n        Sort Key: c.id, c.orig, ('content'::text)\n        Sort Method: quicksort  Memory: 15973kB\n        Buffers: shared hit=223 read=1027455, temp read=409618 written=409757\n        ->  Append  (cost=2022429.02..9774485.12 rows=13141600 width=56) (actual time=20146.189..68550.210 rows=209671 loops=1)\n              Buffers: shared hit=223 read=1027455, temp read=409618 written=409757\n              ->  Subquery Scan on c  (cost=2022429.02..4997166.83 rows=6141085 width=56) (actual time=20146.188..29594.089 rows=209671 loops=1)\n                    Filter: (c.orig < c.id)\n                    Rows Removed by Filter: 18270388\n                    Buffers: shared hit=109 read=513783, temp read=240054 written=240131\n                    ->  WindowAgg  (cost=2022429.02..4766876.15 rows=18423254 width=142) (actual time=12185.087..28740.809 rows=18480059 loops=1)\n                          Buffers: shared hit=109 read=513783, temp read=240054 written=240131\n                          ->  Gather Merge  (cost=2022428.87..4168120.40 rows=18423254 width=126) (actual time=12185.076..21163.070 rows=18480059 loops=1)\n                                Workers Planned: 2\n                                Workers Launched: 2\n                                Buffers: shared hit=109 read=513783, temp read=240054 written=240131\n                                ->  Sort  (cost=2021428.85..2040619.74 rows=7676356 width=126) (actual time=12028.772..16613.441 rows=6160020 loops=3)\n                                      Sort Key: t.side, t.currency, t.amount_minor, t.booked_on, ((t.reference_norm)::text) COLLATE \"C\", ((t.counterparty_norm)::text) COLLATE \"C\", ((t.label_norm)::text) COLLATE \"C\"\n                                      Sort Method: external merge  Disk: 667784kB\n                                      Buffers: shared hit=109 read=513783, temp read=240054 written=240131\n                                      Worker 0:  Sort Method: external merge  Disk: 628936kB\n                                      Worker 1:  Sort Method: external merge  Disk: 623712kB\n                                      ->  Parallel Seq Scan on transactions t  (cost=0.00..645045.65 rows=7676356 width=126) (actual time=0.033..2421.388 rows=6160020 loops=3)\n                                            Filter: ((reference_norm <> ''::text) AND (campaign_id = '1'::bigint))\n                                            Rows Removed by Filter: 839980\n                                            Buffers: shared hit=17 read=513769\n              ->  Subquery Scan on d  (cost=3976556.25..4711610.29 rows=7000515 width=56) (actual time=38940.230..38940.231 rows=0 loops=1)\n                    Filter: (d.orig < d.id)\n                    Rows Removed by Filter: 21000000\n                    Buffers: shared hit=114 read=513672, temp read=169564 written=169626\n                    ->  WindowAgg  (cost=3976556.25..4449090.99 rows=21001544 width=62) (actual time=21751.376..38016.126 rows=21000000 loops=1)\n                          Buffers: shared hit=114 read=513672, temp read=169564 written=169626\n                          ->  Sort  (cost=3976556.25..4029060.11 rows=21001544 width=46) (actual time=21751.365..30909.821 rows=21000000 loops=1)\n                                Sort Key: t_1.side, ((t_1.dedup_key)::text) COLLATE \"C\"\n                                Sort Method: external merge  Disk: 1356512kB\n                                Buffers: shared hit=114 read=513672, temp read=169564 written=169626\n                                ->  Seq Scan on transactions t_1  (cost=0.00..776305.30 rows=21001544 width=46) (actual time=0.036..4732.694 rows=21000000 loops=1)\n                                      Filter: ((dedup_key IS NOT NULL) AND (campaign_id = '1'::bigint))\n                                      Buffers: shared hit=114 read=513672\nPlanning:\n  Buffers: shared hit=2 read=3\nPlanning Time: 0.810 ms\nExecution Time: 68755.893 ms"
+    },
+    {
+      "name": "finalize orphan detection + insert",
+      "note": "ORPHANS_SQL replayed after deleting the job's anomalies (FK trigger time is listed by EXPLAIN ANALYZE).",
+      "executionMs": 28524.793,
+      "plan": "Insert on anomalies  (cost=570841.49..647387.35 rows=0 width=0) (actual time=20204.834..20204.837 rows=0 loops=1)\n  Buffers: shared hit=28053882 read=39911 dirtied=160089 written=155987, local read=32960, temp read=10895 written=10900\n  ->  Subquery Scan on \"*SELECT*\"  (cost=570841.49..647387.35 rows=3215664 width=208) (actual time=1691.384..3803.788 rows=3221972 loops=1)\n        Buffers: shared hit=3221979 read=7 dirtied=2, local read=32960, temp read=10895 written=10900\n        ->  Merge Anti Join  (cost=570841.49..599152.39 rows=3215664 width=96) (actual time=1688.387..2799.574 rows=3221972 loops=1)\n              Merge Cond: (r.id = d.id)\n              Buffers: shared read=3, local read=32960, temp read=10895 written=10900\n              ->  Sort  (cost=548612.21..557175.54 rows=3425335 width=14) (actual time=1661.369..2048.024 rows=3425322 loops=1)\n                    Sort Key: r.id\n                    Sort Method: external merge  Disk: 87160kB\n                    Buffers: shared read=3, local read=31360, temp read=10895 written=10900\n                    ->  Hash Anti Join  (cost=10.66..118288.54 rows=3425335 width=14) (actual time=1.489..1054.748 rows=3425322 loops=1)\n                          Hash Cond: ((CASE r.side WHEN 'ledger'::text THEN 'orphan_ledger'::text ELSE 'orphan_bank'::text END = ra.type) AND (ARRAY[r.id] = ra.transaction_ids))\n                          Buffers: shared read=3, local read=31360\n                          ->  Seq Scan on finalize_residue r  (cost=0.00..65613.35 rows=3425335 width=14) (actual time=0.418..356.553 rows=3425322 loops=1)\n                                Buffers: local read=31360\n                          ->  Hash  (cost=10.64..10.64 rows=1 width=43) (actual time=1.062..1.063 rows=0 loops=1)\n                                Buckets: 1024  Batches: 1  Memory Usage: 8kB\n                                Buffers: shared read=3\n                                ->  Index Scan using anomalies_campaign_status_idx on anomalies ra  (cost=0.43..10.64 rows=1 width=43) (actual time=1.062..1.062 rows=0 loops=1)\n                                      Index Cond: ((campaign_id = '1'::bigint) AND (status = ANY ('{accepted,dismissed}'::text[])))\n                                      Buffers: shared read=3\n              ->  Sort  (cost=22229.29..22753.46 rows=209671 width=8) (actual time=27.003..39.185 rows=209671 loops=1)\n                    Sort Key: d.id\n                    Sort Method: quicksort  Memory: 6145kB\n                    Buffers: local read=1600\n                    ->  Seq Scan on finalize_dup d  (cost=0.00..3696.71 rows=209671 width=8) (actual time=0.027..18.424 rows=209671 loops=1)\n                          Buffers: local read=1600\nPlanning:\n  Buffers: shared hit=86 read=9 dirtied=1\nPlanning Time: 0.827 ms\nTrigger for constraint anomalies_campaign_id_fkey: time=8197.529 calls=3221972\nExecution Time: 28524.793 ms"
+    },
+    {
+      "name": "API transactions page (unfiltered, first page of 100)",
+      "note": "1 statement(s); time = sum of their execution times.",
+      "executionMs": 36.772,
+      "plan": "Limit  (cost=175.53..1885.71 rows=101 width=156) (actual time=3.538..36.731 rows=101 loops=1)\n  Buffers: shared hit=519 read=209 dirtied=5\n  ->  Result  (cost=175.53..3595.89 rows=202 width=156) (actual time=3.537..36.716 rows=101 loops=1)\n        Buffers: shared hit=519 read=209 dirtied=5\n        ->  Sort  (cost=175.53..176.03 rows=202 width=155) (actual time=2.637..2.653 rows=101 loops=1)\n              Sort Key: \"*SELECT* 1\".id\n              Sort Method: quicksort  Memory: 61kB\n              Buffers: shared hit=1 read=14\n              ->  Result  (cost=0.56..167.79 rows=202 width=155) (actual time=1.101..2.600 rows=202 loops=1)\n                    Buffers: shared hit=1 read=14\n                    ->  Append  (cost=0.56..163.75 rows=202 width=103) (actual time=1.085..2.489 rows=202 loops=1)\n                          Buffers: shared hit=1 read=14\n                          ->  Subquery Scan on \"*SELECT* 1\"  (cost=0.56..81.33 rows=101 width=103) (actual time=1.084..1.608 rows=101 loops=1)\n                                Buffers: shared read=8\n                                ->  Limit  (cost=0.56..80.32 rows=101 width=177) (actual time=1.084..1.597 rows=101 loops=1)\n                                      Buffers: shared read=8\n                                      ->  Index Scan using transactions_campaign_side_idx on transactions t_1  (cost=0.56..8449083.75 rows=10699586 width=177) (actual time=1.084..1.589 rows=101 loops=1)\n                                            Index Cond: ((campaign_id = '1'::bigint) AND (side >= 'ledger'::text) AND (side <= 'ledger'::text))\n                                            Buffers: shared read=8\n                          ->  Subquery Scan on \"*SELECT* 2\"  (cost=0.56..81.41 rows=101 width=103) (actual time=0.680..0.865 rows=101 loops=1)\n                                Buffers: shared hit=1 read=6\n                                ->  Limit  (cost=0.56..80.40 rows=101 width=177) (actual time=0.680..0.855 rows=101 loops=1)\n                                      Buffers: shared hit=1 read=6\n                                      ->  Index Scan using transactions_campaign_side_idx on transactions t_2  (cost=0.56..8143590.91 rows=10301957 width=177) (actual time=0.680..0.848 rows=101 loops=1)\n                                            Index Cond: ((campaign_id = '1'::bigint) AND (side >= 'bank'::text) AND (side <= 'bank'::text))\n                                            Buffers: shared hit=1 read=6\n        SubPlan 1\n          ->  Nested Loop  (cost=0.87..16.91 rows=1 width=4) (actual time=0.337..0.337 rows=1 loops=101)\n                Buffers: shared hit=518 read=195 dirtied=5\n                ->  Index Scan using match_items_active_tx_uq on match_items mi  (cost=0.44..8.46 rows=1 width=8) (actual time=0.093..0.093 rows=1 loops=101)\n                      Index Cond: (transaction_id = \"*SELECT* 1\".id)\n                      Buffers: shared hit=331 read=54\n                ->  Index Scan using matches_pkey on matches m  (cost=0.43..8.46 rows=1 width=8) (actual time=0.300..0.300 rows=1 loops=82)\n                      Index Cond: (id = mi.match_id)\n                      Filter: (status = ANY ('{auto,validated}'::text[]))\n                      Rows Removed by Filter: 0\n                      Buffers: shared hit=187 read=141 dirtied=5\nPlanning:\n  Buffers: shared hit=100 read=146 dirtied=130\nPlanning Time: 13.959 ms\nExecution Time: 36.772 ms"
+    },
+    {
+      "name": "API transactions page (side=bank, matched=false)",
+      "note": "1 statement(s); time = sum of their execution times.",
+      "executionMs": 160.569,
+      "plan": "Limit  (cost=3581.44..3581.70 rows=101 width=156) (actual time=160.521..160.535 rows=101 loops=1)\n  Buffers: shared hit=1702 read=1000 dirtied=5\n  ->  Sort  (cost=3581.44..3581.70 rows=101 width=156) (actual time=160.520..160.527 rows=101 loops=1)\n        Sort Key: t.id\n        Sort Method: quicksort  Memory: 44kB\n        Buffers: shared hit=1702 read=1000 dirtied=5\n        ->  Subquery Scan on t  (cost=0.56..3578.08 rows=101 width=156) (actual time=1.698..160.456 rows=101 loops=1)\n              Buffers: shared hit=1702 read=1000 dirtied=5\n              ->  Limit  (cost=0.56..3576.06 rows=101 width=177) (actual time=1.695..160.292 rows=101 loops=1)\n                    Buffers: shared hit=1702 read=1000 dirtied=5\n                    ->  Index Scan using transactions_campaign_side_idx on transactions t_1  (cost=0.56..182349706.18 rows=5150979 width=177) (actual time=1.694..160.275 rows=101 loops=1)\n                          Index Cond: ((campaign_id = '1'::bigint) AND (side >= 'bank'::text) AND (side <= 'bank'::text))\n                          Filter: (NOT EXISTS(SubPlan 1))\n                          Rows Removed by Filter: 266\n                          Buffers: shared hit=1702 read=1000 dirtied=5\n                          SubPlan 1\n                            ->  Nested Loop  (cost=0.87..16.91 rows=1 width=4) (actual time=0.435..0.435 rows=1 loops=367)\n                                  Buffers: shared hit=1695 read=991 dirtied=5\n                                  ->  Index Scan using match_items_active_tx_uq on match_items mi  (cost=0.44..8.46 rows=1 width=8) (actual time=0.117..0.117 rows=1 loops=367)\n                                        Index Cond: (transaction_id = t_1.id)\n                                        Buffers: shared hit=1102 read=316\n                                  ->  Index Scan using matches_pkey on matches m  (cost=0.43..8.46 rows=1 width=8) (actual time=0.366..0.366 rows=1 loops=317)\n                                        Index Cond: (id = mi.match_id)\n                                        Filter: (status = ANY ('{auto,validated}'::text[]))\n                                        Rows Removed by Filter: 0\n                                        Buffers: shared hit=593 read=675 dirtied=5\nPlanning:\n  Buffers: shared hit=163 read=125 dirtied=125\nPlanning Time: 7.506 ms\nExecution Time: 160.569 ms"
+    },
+    {
+      "name": "API matches page (first page of 100)",
+      "note": "1 statement(s); time = sum of their execution times.",
+      "executionMs": 51.271,
+      "plan": "Nested Loop  (cost=34.45..3442.67 rows=101 width=80) (actual time=2.139..51.244 rows=101 loops=1)\n  Buffers: shared hit=905 read=413\n  ->  Limit  (cost=0.43..4.55 rows=101 width=64) (actual time=0.008..0.068 rows=101 loops=1)\n        Buffers: shared hit=4 read=1\n        ->  Index Scan using matches_pkey on matches m  (cost=0.43..355574.77 rows=8723738 width=64) (actual time=0.007..0.056 rows=101 loops=1)\n              Filter: (campaign_id = '1'::bigint)\n              Buffers: shared hit=4 read=1\n  ->  Aggregate  (cost=34.01..34.02 rows=1 width=32) (actual time=0.506..0.506 rows=1 loops=101)\n        Buffers: shared hit=901 read=412\n        ->  Sort  (cost=33.94..33.95 rows=3 width=42) (actual time=0.499..0.499 rows=2 loops=101)\n              Sort Key: mi.side DESC, t.id\n              Sort Method: quicksort  Memory: 25kB\n              Buffers: shared hit=901 read=412\n              ->  Nested Loop  (cost=0.88..33.92 rows=3 width=42) (actual time=0.069..0.497 rows=2 loops=101)\n                    Buffers: shared hit=901 read=412\n                    ->  Index Scan using match_items_match_idx on match_items mi  (cost=0.44..8.49 rows=3 width=15) (actual time=0.002..0.004 rows=2 loops=101)\n                          Index Cond: (match_id = m.id)\n                          Buffers: shared hit=504 read=1\n                    ->  Index Scan using transactions_pkey on transactions t  (cost=0.44..8.46 rows=1 width=245) (actual time=0.246..0.246 rows=1 loops=202)\n                          Index Cond: (id = mi.transaction_id)\n                          Buffers: shared hit=397 read=411\nPlanning:\n  Buffers: shared hit=21 read=5\nPlanning Time: 0.358 ms\nExecution Time: 51.271 ms"
+    },
+    {
+      "name": "API matches page (status=proposed)",
+      "note": "1 statement(s); time = sum of their execution times.",
+      "executionMs": 70.075,
+      "plan": "Nested Loop  (cost=34.57..3456.78 rows=101 width=80) (actual time=2.045..70.042 rows=101 loops=1)\n  Buffers: shared hit=713 read=520 dirtied=1\n  ->  Limit  (cost=0.56..18.65 rows=101 width=64) (actual time=0.531..1.655 rows=101 loops=1)\n        Buffers: shared hit=8 read=10 dirtied=1\n        ->  Index Scan using matches_campaign_status_idx on matches m  (cost=0.56..241465.71 rows=1347817 width=64) (actual time=0.530..1.640 rows=101 loops=1)\n              Index Cond: ((campaign_id = '1'::bigint) AND (status = 'proposed'::text))\n              Buffers: shared hit=8 read=10 dirtied=1\n  ->  Aggregate  (cost=34.01..34.02 rows=1 width=32) (actual time=0.676..0.677 rows=1 loops=101)\n        Buffers: shared hit=705 read=510\n        ->  Sort  (cost=33.94..33.95 rows=3 width=42) (actual time=0.669..0.669 rows=2 loops=101)\n              Sort Key: mi.side DESC, t.id\n              Sort Method: quicksort  Memory: 25kB\n              Buffers: shared hit=705 read=510\n              ->  Nested Loop  (cost=0.88..33.92 rows=3 width=42) (actual time=0.337..0.666 rows=2 loops=101)\n                    Buffers: shared hit=705 read=510\n                    ->  Index Scan using match_items_match_idx on match_items mi  (cost=0.44..8.49 rows=3 width=15) (actual time=0.006..0.010 rows=2 loops=101)\n                          Index Cond: (match_id = m.id)\n                          Buffers: shared hit=400 read=7\n                    ->  Index Scan using transactions_pkey on transactions t  (cost=0.44..8.46 rows=1 width=245) (actual time=0.327..0.327 rows=1 loops=202)\n                          Index Cond: (id = mi.transaction_id)\n                          Buffers: shared hit=305 read=503\nPlanning Time: 0.098 ms\nExecution Time: 70.075 ms"
+    },
+    {
+      "name": "API anomalies page (type=orphan_bank)",
+      "note": "1 statement(s); time = sum of their execution times.",
+      "executionMs": 265.599,
+      "plan": "Limit  (cost=0.43..19.31 rows=101 width=152) (actual time=265.454..265.579 rows=101 loops=1)\n  Buffers: shared hit=15106 read=20863 dirtied=7738 written=6700\n  ->  Index Scan using anomalies_pkey on anomalies  (cost=0.43..428643.94 rows=2293390 width=152) (actual time=265.453..265.570 rows=101 loops=1)\n        Filter: ((campaign_id = '1'::bigint) AND (type = 'orphan_bank'::text))\n        Rows Removed by Filter: 692651\n        Buffers: shared hit=15106 read=20863 dirtied=7738 written=6700\nPlanning:\n  Buffers: shared hit=15 read=3 dirtied=3\nPlanning Time: 0.570 ms\nExecution Time: 265.599 ms"
+    },
+    {
+      "name": "API report (getReport)",
+      "note": "4 statement(s); time = sum of their execution times.",
+      "executionMs": 9946.430999999999,
+      "plan": "Index Only Scan using campaigns_pkey on campaigns  (cost=0.15..8.17 rows=1 width=4) (actual time=0.019..0.019 rows=1 loops=1)\n  Index Cond: (id = '1'::bigint)\n  Heap Fetches: 1\n  Buffers: shared hit=2\nPlanning Time: 0.053 ms\nExecution Time: 0.026 ms\n----\nFinalize Aggregate  (cost=1245333.23..1245333.24 rows=1 width=24) (actual time=8785.875..8814.660 rows=1 loops=1)\n  Buffers: shared hit=1757 read=743942 dirtied=5373 written=5187, temp read=96721 written=96856\n  InitPlan 1\n    ->  Finalize Aggregate  (cost=646045.86..646045.87 rows=1 width=8) (actual time=2584.149..2587.137 rows=1 loops=1)\n          Buffers: shared hit=398 read=513388\n          ->  Gather  (cost=646045.65..646045.86 rows=2 width=8) (actual time=2584.078..2587.123 rows=3 loops=1)\n                Workers Planned: 2\n                Workers Launched: 2\n                Buffers: shared hit=398 read=513388\n                ->  Partial Aggregate  (cost=645045.65..645045.66 rows=1 width=8) (actual time=2575.603..2575.603 rows=1 loops=3)\n                      Buffers: shared hit=398 read=513388\n                      ->  Parallel Seq Scan on transactions  (cost=0.00..623169.04 rows=8750643 width=0) (actual time=30.733..2285.187 rows=7000000 loops=3)\n                            Filter: (campaign_id = '1'::bigint)\n                            Buffers: shared hit=398 read=513388\n  ->  Gather  (cost=599287.14..599287.35 rows=2 width=16) (actual time=6199.326..6227.503 rows=3 loops=1)\n        Workers Planned: 2\n        Workers Launched: 2\n        Buffers: shared hit=1359 read=230554 dirtied=5373 written=5187, temp read=96721 written=96856\n        ->  Partial Aggregate  (cost=598287.14..598287.15 rows=1 width=16) (actual time=6187.923..6188.139 rows=1 loops=3)\n              Buffers: shared hit=1359 read=230554 dirtied=5373 written=5187, temp read=96721 written=96856\n              ->  Parallel Hash Join  (cost=222716.11..523875.20 rows=7441194 width=5) (actual time=3654.919..5612.122 rows=5858226 loops=3)\n                    Hash Cond: (mi.match_id = m.id)\n                    Buffers: shared hit=1359 read=230554 dirtied=5373 written=5187, temp read=96721 written=96856\n                    ->  Parallel Seq Scan on match_items mi  (cost=0.00..205740.94 rows=7441194 width=8) (actual time=0.251..1444.244 rows=5858226 loops=3)\n                          Filter: active\n                          Buffers: shared hit=376 read=130953 dirtied=2094 written=1997\n                    ->  Parallel Hash  (cost=159530.98..159530.98 rows=3634891 width=13) (actual time=1499.603..1499.603 rows=2860692 loops=3)\n                          Buckets: 2097152  Batches: 16  Memory Usage: 42272kB\n                          Buffers: shared hit=873 read=99591 dirtied=3279 written=3190, temp written=36672\n                          ->  Parallel Seq Scan on matches m  (cost=0.00..159530.98 rows=3634891 width=13) (actual time=70.423..1079.650 rows=2860692 loops=3)\n                                Filter: ((campaign_id = '1'::bigint) AND (status = ANY ('{auto,validated,proposed}'::text[])))\n                                Buffers: shared hit=873 read=99591 dirtied=3279 written=3190\nPlanning:\n  Buffers: shared hit=215 read=129 dirtied=126 written=3\nPlanning Time: 10.380 ms\nJIT:\n  Functions: 64\n  Options: Inlining true, Optimization true, Expressions true, Deforming true\n  Timing: Generation 2.277 ms (Deform 0.641 ms), Inlining 174.455 ms, Optimization 63.464 ms, Emission 65.141 ms, Total 305.337 ms\nExecution Time: 8815.687 ms\n----\nLimit  (cost=11.31..11.31 rows=1 width=16) (actual time=0.316..0.317 rows=1 loops=1)\n  Buffers: shared read=2\n  ->  Sort  (cost=11.31..11.31 rows=1 width=16) (actual time=0.316..0.316 rows=1 loops=1)\n        Sort Key: id DESC\n        Sort Method: quicksort  Memory: 25kB\n        Buffers: shared read=2\n        ->  Bitmap Heap Scan on campaign_runs  (cost=4.17..11.30 rows=1 width=16) (actual time=0.311..0.312 rows=1 loops=1)\n              Recheck Cond: (campaign_id = '1'::bigint)\n              Filter: (status = ANY ('{completed,partial}'::text[]))\n              Heap Blocks: exact=1\n              Buffers: shared read=2\n              ->  Bitmap Index Scan on campaign_runs_campaign_idx  (cost=0.00..4.17 rows=3 width=0) (actual time=0.231..0.231 rows=1 loops=1)\n                    Index Cond: (campaign_id = '1'::bigint)\n                    Buffers: shared read=1\nPlanning:\n  Buffers: shared hit=4\nPlanning Time: 0.089 ms\nExecution Time: 0.327 ms\n----\nFinalize GroupAggregate  (cost=232949.70..232951.22 rows=6 width=20) (actual time=1118.014..1129.980 rows=6 loops=1)\n  Group Key: type\n  Buffers: shared hit=71171 read=88774 dirtied=101972 written=67551\n  ->  Gather Merge  (cost=232949.70..232951.10 rows=12 width=20) (actual time=1118.005..1129.968 rows=18 loops=1)\n        Workers Planned: 2\n        Workers Launched: 2\n        Buffers: shared hit=71171 read=88774 dirtied=101972 written=67551\n        ->  Sort  (cost=231949.68..231949.69 rows=6 width=20) (actual time=1109.618..1109.619 rows=6 loops=3)\n              Sort Key: type\n              Sort Method: quicksort  Memory: 25kB\n              Buffers: shared hit=71171 read=88774 dirtied=101972 written=67551\n              Worker 0:  Sort Method: quicksort  Memory: 25kB\n              Worker 1:  Sort Method: quicksort  Memory: 25kB\n              ->  Partial HashAggregate  (cost=231949.54..231949.60 rows=6 width=20) (actual time=1109.598..1109.599 rows=6 loops=3)\n                    Group Key: type\n                    Batches: 1  Memory Usage: 24kB\n                    Buffers: shared hit=71155 read=88774 dirtied=101972 written=67551\n                    Worker 0:  Batches: 1  Memory Usage: 24kB\n                    Worker 1:  Batches: 1  Memory Usage: 24kB\n                    ->  Parallel Seq Scan on anomalies  (cost=0.00..215944.98 rows=3200913 width=12) (actual time=3.750..845.606 rows=1725225 loops=3)\n                          Filter: ((campaign_id = '1'::bigint) AND ((run_id = '1'::bigint) OR (status <> 'open'::text)))\n                          Buffers: shared hit=71155 read=88774 dirtied=101972 written=67551\nPlanning Time: 0.049 ms\nJIT:\n  Functions: 24\n  Options: Inlining false, Optimization false, Expressions true, Deforming true\n  Timing: Generation 1.458 ms (Deform 0.318 ms), Inlining 0.000 ms, Optimization 0.548 ms, Emission 10.760 ms, Total 12.766 ms\nExecution Time: 1130.391 ms"
+    }
+  ],
+  "accuracy": {
+    "autoPrecision": 1,
+    "recall": 0.9584128114548889,
+    "autoRecall": 0.8117501306458972,
+    "proposedPrecision": 0.9788005366044068,
+    "autoCount": 7244779,
+    "proposedCount": 1337298,
+    "validatedCount": 0,
+    "matchableUnits": 8924888,
+    "ambiguousAutoMatched": 0,
+    "ambiguousMatched": 1837,
+    "orphanMatched": 56356,
+    "duplicateCopyMatched": 0,
+    "perCategory": {
+      "exact": {
+        "precision": 1,
+        "recall": 1,
+        "autoPrecision": 1,
+        "autoRecall": 1,
+        "found": 5983426,
+        "autoFound": 5983426,
+        "total": 5983426,
+        "matches": 5983426
+      },
+      "amountDiff": {
+        "precision": 1,
+        "recall": 1,
+        "autoPrecision": 1,
+        "autoRecall": 1,
+        "found": 630583,
+        "autoFound": 630583,
+        "total": 630583,
+        "matches": 630583
+      },
+      "dateShift": {
+        "precision": 1,
+        "recall": 1,
+        "autoPrecision": 1,
+        "autoRecall": 1,
+        "found": 630770,
+        "autoFound": 630770,
+        "total": 630770,
+        "matches": 630770
+      },
+      "fuzzyLabel": {
+        "precision": 0.9541243842549799,
+        "recall": 0.7765932335404698,
+        "autoPrecision": 1,
+        "autoRecall": 0,
+        "found": 1141627,
+        "autoFound": 0,
+        "total": 1470045,
+        "matches": 1196518
+      },
+      "oneToMany": {
+        "precision": 0.9008247999913859,
+        "recall": 0.7965239165206794,
+        "autoPrecision": 1,
+        "autoRecall": 0,
+        "found": 167321,
+        "autoFound": 0,
+        "total": 210064,
+        "matches": 185742
+      }
+    },
+    "incorrectSamples": [
+      "proposed: L000316776 , B000597914|B005695532|B007457550|B009372307 [duplicate fuzzyLabel orphanBank orphanBank oneToMany]",
+      "proposed: L002024129 , B001445609|B005628564|B009151554 [orphanLedger fuzzyLabel fuzzyLabel orphanBank]",
+      "proposed: L002744701 , B000252175|B005510091|B006401392|B010090616 [orphanLedger orphanBank orphanBank orphanBank fuzzyLabel]",
+      "proposed: L002764108 , B003824946|B005110768|B006271643 [orphanLedger ambiguous fuzzyLabel orphanBank]",
+      "proposed: L003599427 , B000788471|B006883194|B009324933|B009701566 [oneToMany fuzzyLabel fuzzyLabel oneToMany fuzzyLabel]",
+      "proposed: L003865524 , B001365183|B003016477|B004445095|B005320651|B007470379 [orphanLedger fuzzyLabel orphanBank fuzzyLabel orphanBank orphanBank]",
+      "proposed: L004009990 , B000805288|B001988930|B004025567|B006547830|B008235082 [orphanLedger orphanBank orphanBank fuzzyLabel fuzzyLabel orphanBank]",
+      "proposed: L006257992 , B001570074|B001872680|B002024998|B002668422 [orphanLedger orphanBank orphanBank fuzzyLabel orphanBank]",
+      "proposed: L006607068 , B003636141|B004114275|B004401211|B009090042 [duplicate orphanBank fuzzyLabel orphanBank orphanBank]",
+      "proposed: L007342547 , B000381800|B003080056|B004256765|B006726538|B008549019 [orphanLedger fuzzyLabel fuzzyLabel orphanBank fuzzyLabel orphanBank]",
+      "proposed: L008711015 , B000278578|B000441117|B002353532|B005027579|B009363185 [orphanLedger fuzzyLabel orphanBank orphanBank fuzzyLabel orphanBank]",
+      "proposed: L008737432 , B000019185|B002462078|B003587326|B005652460|B009608262 [orphanLedger fuzzyLabel fuzzyLabel orphanBank orphanBank orphanBank]",
+      "proposed: L009496075 , B000586860|B002338767|B008067551|B008825185 [orphanLedger fuzzyLabel orphanBank fuzzyLabel fuzzyLabel]",
+      "proposed: L009641098 , B000350666|B002027685|B003892905|B009334859|B009769020 [orphanLedger fuzzyLabel orphanBank orphanBank orphanBank orphanBank]",
+      "proposed: L010391656 , B001036517|B001076638|B006934816|B008257763|B010070936 [orphanLedger fuzzyLabel orphanBank ambiguous fuzzyLabel orphanBank]",
+      "proposed: L003727247|L004425662|L006067153|L006646091|L007036770 , B004533100 [oneToMany orphanLedger fuzzyLabel orphanLedger oneToMany fuzzyLabel]",
+      "proposed: L004498534|L007861114 , B001125865 [fuzzyLabel orphanLedger oneToMany]",
+      "proposed: L009585189|L009793501|L009928964|L010772207 , B007458916 [orphanLedger duplicate fuzzyLabel oneToMany fuzzyLabel]",
+      "proposed: L006196110|L006421733|L010264606 , B000083268 [orphanLedger orphanLedger fuzzyLabel orphanBank]",
+      "proposed: L001660087|L003070973|L003698555 , B002994085 [orphanLedger orphanLedger duplicate orphanBank]"
+    ]
+  },
+  "budgets": {
+    "sizeKey": "10m-per-side",
+    "rows": null
+  }
+}
