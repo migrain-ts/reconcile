@@ -324,6 +324,43 @@ describe('api validation and errors', () => {
       expect(empty.json()).toEqual({ items: [], nextCursor: null });
     }));
 
+  it('filters for the web UI: transactions by currency, anomalies by status (keyset walks, combined filters)', () =>
+    withApp(async (app, pool) => {
+      const c = await createCampaign(app, 'filters');
+      const other = await createCampaign(app, 'other');
+      // ledger: 6 EUR + 2 USD, bank: 4 EUR + 2 USD (interleaved), and USD rows in another campaign.
+      await pool.query(
+        `INSERT INTO transactions (campaign_id, side, amount_minor, currency, booked_on, bucket)
+         SELECT $1, s.side, g, CASE WHEN g % 3 = 0 THEN 'USD' ELSE 'EUR' END, DATE '2026-11-01', 0
+         FROM (VALUES ('ledger', 8), ('bank', 6)) s(side, n) CROSS JOIN LATERAL generate_series(1, s.n) g`,
+        [c],
+      );
+      await pool.query(`INSERT INTO transactions (campaign_id, side, amount_minor, currency, booked_on, bucket) VALUES ($1, 'bank', 1, 'USD', DATE '2026-11-01', 0)`, [other]);
+      const usd = await walk(app, `/campaigns/${c}/transactions?currency=USD`, 2);
+      expect(usd.length).toBe(4);
+      expect(usd.every((t) => (t as unknown as { currency: string }).currency === 'USD')).toBe(true);
+      expect(new Set(usd.map((t) => t.id)).size).toBe(4);
+      expect((await walk(app, `/campaigns/${c}/transactions?currency=EUR&side=bank`, 3)).length).toBe(4);
+      expect((await walk(app, `/campaigns/${c}/transactions?currency=USD&side=ledger&matched=false`, 1)).length).toBe(2);
+      expect((await walk(app, `/campaigns/${c}/transactions?currency=CHF`, 5)).length).toBe(0);
+      for (const bad of ['eur', 'EURO', 'E1R']) {
+        expect((await app.inject({ method: 'GET', url: `/campaigns/${c}/transactions?currency=${bad}` })).statusCode, bad).toBe(400);
+      }
+
+      await pool.query(
+        `INSERT INTO anomalies (campaign_id, type, status) SELECT $1, 'orphan_bank', CASE WHEN g % 4 = 0 THEN 'dismissed' WHEN g % 4 = 1 THEN 'accepted' ELSE 'open' END
+         FROM generate_series(1, 12) g`,
+        [c],
+      );
+      const open = await walk(app, `/campaigns/${c}/anomalies?status=open`, 2);
+      expect(open.length).toBe(6);
+      expect(open.every((a) => (a as unknown as { status: string }).status === 'open')).toBe(true);
+      expect((await walk(app, `/campaigns/${c}/anomalies?status=dismissed&type=orphan_bank`, 2)).length).toBe(3);
+      expect((await walk(app, `/campaigns/${c}/anomalies?status=open&type=duplicate`, 2)).length).toBe(0);
+      expect((await walk(app, `/campaigns/${c}/anomalies`, 5)).length).toBe(12);
+      expect((await app.inject({ method: 'GET', url: `/campaigns/${c}/anomalies?status=closed` })).statusCode).toBe(400);
+    }));
+
   it('an unknown route -> 404 with the shared error shape', async () => {
     const app = buildServer({ pool: {} as Pool, uploadDir: tmpdir() });
     try {

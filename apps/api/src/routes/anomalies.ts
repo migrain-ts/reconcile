@@ -4,10 +4,12 @@ import { anomaliesPage, resolveAnomaly } from '@reconcile/db';
 import { z } from 'zod';
 import { type Deps, idParams, page, pageQuery, requireCampaign, toPage } from '../http.js';
 
+const ANOMALY_STATUSES = ['open', 'accepted', 'dismissed'] as const;
+
 const anomalyOut = z.object({
   id: z.string(),
   type: z.enum(ANOMALY_TYPES),
-  status: z.enum(['open', 'accepted', 'dismissed']),
+  status: z.enum(ANOMALY_STATUSES),
   runId: z.string().nullable(),
   transactionIds: z.array(z.string()),
   details: z.unknown(),
@@ -23,14 +25,14 @@ export const anomaliesRoutes: FastifyPluginAsyncZod<Deps> = async (app, { pool }
       schema: {
         tags: ['anomalies'],
         params: idParams,
-        querystring: pageQuery.extend({ type: z.enum(ANOMALY_TYPES).optional() }),
+        querystring: pageQuery.extend({ type: z.enum(ANOMALY_TYPES).optional(), status: z.enum(ANOMALY_STATUSES).optional() }),
         response: { 200: page(anomalyOut) },
       },
     },
     async (req) => {
       await requireCampaign(pool, req.params.id);
-      const { cursor, limit, type } = req.query;
-      const items = await anomaliesPage(pool, req.params.id, { type, cursor, limit: limit + 1 });
+      const { cursor, limit, type, status } = req.query;
+      const items = await anomaliesPage(pool, req.params.id, { type, status, cursor, limit: limit + 1 });
       return toPage(items, limit);
     },
   );

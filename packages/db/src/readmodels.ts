@@ -124,7 +124,8 @@ export const MATCHED_SQL = `EXISTS (SELECT 1 FROM match_items mi JOIN matches m 
  * One page of a campaign's transactions. Each side is a range of transactions_campaign_side_idx
  * (campaign_id, side, id); without a side filter the two side ranges are merged (UNION ALL of two
  * ordered, limited scans -> Merge Append), so no residual filter on side. `matched` is a per-row
- * probe filter: the range is read until the page fills.
+ * probe filter: the range is read until the page fills; `currency` is a plain residual filter on the
+ * same range (same cost profile: rows are read until the page fills).
  * Each branch orders by (campaign_id, side, id), equal to id order there (both are constants), so
  * only that index yields the order without a sort. With `ORDER BY id`, for a campaign holding most of
  * the table the planner walked the primary key and filtered on side: imports cluster ids by side, so
@@ -133,15 +134,17 @@ export const MATCHED_SQL = `EXISTS (SELECT 1 FROM match_items mi JOIN matches m 
 export async function transactionsPage(
   db: Db,
   campaignId: string,
-  opts: { side?: 'ledger' | 'bank'; matched?: boolean; cursor?: string; limit: number },
+  opts: { side?: 'ledger' | 'bank'; matched?: boolean; currency?: string; cursor?: string; limit: number },
 ): Promise<TransactionRow[]> {
   const params: unknown[] = [campaignId];
   const cursor = opts.cursor ? ` AND t.id > $${params.push(opts.cursor)}` : '';
+  // Like `matched`, a residual filter on each side range (no index has currency right after side).
+  const currency = opts.currency ? ` AND t.currency = $${params.push(opts.currency)}` : '';
   const matched = opts.matched === undefined ? '' : ` AND ${opts.matched ? '' : 'NOT '}${MATCHED_SQL}`;
   const limit = `$${params.push(opts.limit)}`;
   if (opts.side && opts.side !== 'ledger' && opts.side !== 'bank') throw new RangeError(`invalid side ${String(opts.side)}`);
   const branch = (side: 'ledger' | 'bank') => // literal, from the two allowed values only
-    `(SELECT t.* FROM transactions t WHERE t.campaign_id = $1 AND t.side BETWEEN '${side}' AND '${side}'${cursor}${matched} ORDER BY t.side, t.id LIMIT ${limit})`;
+    `(SELECT t.* FROM transactions t WHERE t.campaign_id = $1 AND t.side BETWEEN '${side}' AND '${side}'${cursor}${currency}${matched} ORDER BY t.side, t.id LIMIT ${limit})`;
   const from = opts.side ? branch(opts.side) : `${branch('ledger')} UNION ALL ${branch('bank')}`;
   const { rows } = await db.query(
     `SELECT t.id, t.side, t.external_id, t.amount_minor::text AS amount_minor, t.currency,
@@ -177,15 +180,20 @@ export interface AnomalyRow {
   createdAt: string;
 }
 
-/** One page of a campaign's anomalies: anomalies (campaign_id, [type,] id). */
+/**
+ * One page of a campaign's anomalies: anomalies (campaign_id, [type,] id). `status` (the review queue
+ * asks for `open`) is a residual filter on that range: no index has status, and open anomalies are
+ * the bulk of a campaign's (only the reviewed ones are not), so few rows are skipped.
+ */
 export async function anomaliesPage(
   db: Db,
   campaignId: string,
-  opts: { type?: AnomalyType; cursor?: string; limit: number },
+  opts: { type?: AnomalyType; status?: AnomalyRow['status']; cursor?: string; limit: number },
 ): Promise<AnomalyRow[]> {
   const params: unknown[] = [campaignId];
   let where = 'campaign_id = $1';
   if (opts.type) where += ` AND type = $${params.push(opts.type)}`;
+  if (opts.status) where += ` AND status = $${params.push(opts.status)}`;
   if (opts.cursor) where += ` AND id > $${params.push(opts.cursor)}`;
   const { rows } = await db.query(
     `SELECT id, type, status, run_id, transaction_ids::text[] AS transaction_ids, details, note, resolved_at, created_at

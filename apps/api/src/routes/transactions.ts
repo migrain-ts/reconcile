@@ -23,20 +23,22 @@ export const transactionsRoutes: FastifyPluginAsyncZod<Deps> = async (app, { poo
     {
       schema: {
         tags: ['transactions'],
-        description: 'Normalised transactions (reference/counterparty/label are the normalised forms). `matched` follows R22.',
+        description: 'Normalised transactions (reference/counterparty/label are the normalised forms). `matched` follows R22. `currency` (ISO 4217) keeps one currency.',
         params: idParams,
         querystring: pageQuery.extend({
           side: z.enum(['ledger', 'bank']).optional(),
           matched: z.enum(['true', 'false']).optional(),
+          currency: z.string().regex(/^[A-Z]{3}$/, 'ISO 4217 code, e.g. EUR').optional(),
         }),
         response: { 200: page(txOut) },
       },
     },
     async (req) => {
       await requireCampaign(pool, req.params.id);
-      const { cursor, limit, side, matched } = req.query;
+      const { cursor, limit, side, matched, currency } = req.query;
       const rows = await transactionsPage(pool, req.params.id, {
         side,
+        currency,
         cursor,
         matched: matched === undefined ? undefined : matched === 'true',
         limit: limit + 1,
