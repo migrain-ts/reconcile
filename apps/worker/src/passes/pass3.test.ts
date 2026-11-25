@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Pool } from 'pg';
-import { defaultRuleSet, scoreCandidate, type RuleSet } from '@reconcile/core';
+import { defaultRuleSet, scoreCandidate, similarity, type RuleSet } from '@reconcile/core';
 import { monthParity, type Job } from '@reconcile/db';
 import { withTestDb } from '@reconcile/db/testing';
 import { defaultMix, generateDataset } from '@reconcile/bench';
@@ -97,7 +97,7 @@ async function duplicatedActiveItems(pool: Pool): Promise<string[]> {
 const FEB = '2025-02-01';
 
 describe('scoreUpperBound', () => {
-  it('is never below scoreCandidate (random pairs, several configs): a safe pre-filter', () => {
+  it('is never below scoreCandidate, with or without the exact counterparty similarity (random pairs, several configs)', () => {
     let s = 12345;
     const rnd = (): number => ((s = (s * 1103515245 + 12345) >>> 0) / 2 ** 32);
     const pick = <T,>(a: T[]): T => a[Math.floor(rnd() * a.length)]!;
@@ -119,7 +119,13 @@ describe('scoreUpperBound', () => {
     for (const f of configs) {
       for (let i = 0; i < 20_000; i++) {
         const [l, b] = [tx('ledger'), tx('bank')];
-        expect(scoreUpperBound(l, b, f)).toBeGreaterThanOrEqual(scoreCandidate(l, b, f).score);
+        const exact = scoreCandidate(l, b, f);
+        expect(scoreUpperBound(l, b, f)).toBeGreaterThanOrEqual(exact.score);
+        // second stage: the exact counterparty similarity known, only the label taken as 1
+        const cp = similarity(l.counterpartyNorm, b.counterpartyNorm);
+        expect(cp).toBe(exact.components.counterparty);
+        expect(scoreUpperBound(l, b, f, cp)).toBeGreaterThanOrEqual(exact.score);
+        expect(scoreUpperBound(l, b, f, cp)).toBeLessThanOrEqual(scoreUpperBound(l, b, f));
       }
     }
   });

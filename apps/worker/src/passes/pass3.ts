@@ -1,4 +1,4 @@
-import { parseRuleSet, scoreCandidate, type NormalizedTx, type RuleSet, type Side } from '@reconcile/core';
+import { parseRuleSet, scoreCandidate, similarity, type NormalizedTx, type RuleSet, type Side } from '@reconcile/core';
 import type { Job } from '@reconcile/db';
 import type { PoolClient } from 'pg';
 import type { JobContext } from '../runtime.js';
@@ -130,7 +130,13 @@ export function amountBound(f: Fuzzy): bigint | null {
  * proposeScore, so skipping it leaves every result identical (Task 22b: candidates per ledger grow
  * with the density of rows per day, this keeps the costly scoring to the few that can pass).
  */
-export function scoreUpperBound(l: NormalizedTx & { day: number }, b: NormalizedTx & { day: number }, f: Fuzzy): number {
+export function scoreUpperBound(
+  l: NormalizedTx & { day: number },
+  b: NormalizedTx & { day: number },
+  f: Fuzzy,
+  /** The exact counterparty similarity when already computed (second stage), else its maximum 1. */
+  counterparty = 1,
+): number {
   const w = f.weights;
   const delta = l.amountMinor - b.amountMinor;
   const amount = Math.max(0, 1 - Number(delta < 0n ? -delta : delta) / f.amountScaleMinor);
@@ -138,7 +144,7 @@ export function scoreUpperBound(l: NormalizedTx & { day: number }, b: Normalized
   const date = f.dateWindowDays === 0 ? (dd === 0 ? 1 : 0) : Math.max(0, 1 - dd / f.dateWindowDays);
   const reference = l.referenceNorm !== '' && l.referenceNorm === b.referenceNorm ? 1 : 0;
   const total = w.amount + w.date + w.reference + w.counterparty + w.label;
-  return (w.amount * amount + w.date * date + w.reference * reference + w.counterparty + w.label) / total;
+  return (w.amount * amount + w.date * date + w.reference * reference + w.counterparty * counterparty + w.label) / total;
 }
 
 /** Float slack of the pre-filter: a pair is skipped only when its bound is clearly below proposeScore. */
@@ -309,6 +315,9 @@ export async function runPass3(
       /** Score of (l, b), or null when it cannot reach proposeScore (bound first: see scoreUpperBound). */
       const scoreOf = (l: Row, b: Row): number | null => {
         if (scoreUpperBound(l, b, f) < f.proposeScore - BOUND_EPS) return null;
+        // Second stage: the (shorter) counterparty similarity first, the label one only if it can still pass.
+        const cp = similarity(l.counterpartyNorm, b.counterpartyNorm);
+        if (scoreUpperBound(l, b, f, cp) < f.proposeScore - BOUND_EPS) return null;
         const score = scoreCandidate(l, b, f).score;
         return score < f.proposeScore ? null : score;
       };
