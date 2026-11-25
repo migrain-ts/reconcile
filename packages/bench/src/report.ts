@@ -284,7 +284,8 @@ export function renderMarkdown(r: BenchResult): string {
       '',
       mdTable(['relation', 'kind', 'table', 'size'], r.db.relations.filter((x) => x.bytes > 64 * 1024).map((x) => [x.name, x.kind, x.table, fmtBytes(x.bytes)])),
     );
-    const e = extrapolate(r, 10_000_000);
+    // measured at 10M or above: an "extrapolation" to 10M would only repeat (or shrink) the measure
+    const e = tx < 10_000_000 ? extrapolate(r, 10_000_000) : null;
     if (e) {
       s.push(
         '',

@@ -32,6 +32,17 @@ const exec = promisify(execFile);
 export const DEFAULT_DB_URL = 'postgres://reconcile:reconcile@127.0.0.1:55432/reconcile';
 export const DEFAULT_CONTAINER = 'reconcile-postgres-bench';
 
+/** Worker env of the benchmark (and of chaos-bench): product defaults (apps/worker/src/config.ts, IMPORT_BATCH_SIZE of the import handler), concurrency 1. */
+export const BENCH_WORKER_ENV: Record<string, string> = {
+  WORKER_CONCURRENCY: '1',
+  WORKER_LEASE_SECONDS: '60',
+  WORKER_POLL_MS: '500',
+  WORKER_MAX_ATTEMPTS: '3',
+  IMPORT_BATCH_SIZE: '20000',
+  WORKER_METRICS_PORT: 'off',
+  LOG_LEVEL: 'info',
+};
+
 export interface BenchOptions {
   size: keyof typeof TOTALS;
   perSide: boolean;
@@ -161,16 +172,7 @@ async function main(): Promise<void> {
   const base = `${date}-${sizeKey}${o.tag ? `-${o.tag}` : ''}`;
   await mkdir(o.outDir, { recursive: true });
   const totalRows = benchTotal(o.size, o.perSide);
-  const workerEnv: Record<string, string> = {
-    // product defaults (apps/worker/src/config.ts, IMPORT_BATCH_SIZE of the import handler) except concurrency
-    WORKER_CONCURRENCY: String(o.concurrency),
-    WORKER_LEASE_SECONDS: '60',
-    WORKER_POLL_MS: '500',
-    WORKER_MAX_ATTEMPTS: '3',
-    IMPORT_BATCH_SIZE: '20000',
-    WORKER_METRICS_PORT: 'off',
-    LOG_LEVEL: 'info',
-  };
+  const workerEnv: Record<string, string> = { ...BENCH_WORKER_ENV, WORKER_CONCURRENCY: String(o.concurrency) };
   const r: BenchResult = {
     meta: {
       date: new Date().toISOString(),

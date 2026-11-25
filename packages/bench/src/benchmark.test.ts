@@ -127,6 +127,19 @@ describe('report', () => {
     expect(md).toContain('Extrapolation (linear, not measured)');
     expect(extrapolate(r, 10_000)).toEqual({ dbBytes: 100_000, transactionsBytes: 50_000, wallMs: null });
   });
+
+  it('prints no 10M extrapolation for a run that measured 10M rows or more', () => {
+    const r: BenchResult = {
+      meta: {
+        date: '2026-11-25T00:00:00Z', gitSha: 'abc', gitDirty: false, command: 'pnpm bench --size 10m', node: 'v26', pnpm: '10', size: '10m',
+        perSide: false, seed: 1, totalRows: 10_000_000, workers: 4, concurrency: 1, workerEnv: {}, database: 'postgres://x', postgresMode: 'docker', complete: true, loadAvg: { start: 1, end: 2 },
+      },
+      hardware: null, dataset: null, import: null, run: null, passes: [], jobs: [], finalizeSteps: null, memory: null,
+      db: { databaseBytes: 7e9, transactions: 10_000_000, relations: [] },
+      counts: null, checks: {}, explain: [], accuracy: null, budgets: null,
+    };
+    expect(renderMarkdown(r)).not.toContain('Extrapolation');
+  });
 });
 
 describe('budgets', () => {

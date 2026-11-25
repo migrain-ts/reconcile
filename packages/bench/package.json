@@ -9,6 +9,7 @@
   "scripts": {
     "gen": "tsx src/cli.ts",
     "bench": "tsx src/benchmark.ts",
+    "chaos-bench": "tsx src/chaos-bench.ts",
     "test": "vitest run --passWithNoTests",
     "typecheck": "tsc --noEmit"
   },
