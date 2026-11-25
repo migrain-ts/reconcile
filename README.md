@@ -290,3 +290,19 @@ Pas prouvé :
 - La stabilité statistique des durées : chaque taille a 1 à 2 runs, pas une distribution.
 - Le comportement de l'API et de l'interface sous charge concurrente à 10M (seuls les plans des
   requêtes de lecture ont été mesurés après le run).
+- La relance (`POST /campaigns/:id/relaunch`) à 10M n'a jamais été mesurée : c'est une seule
+  transaction HTTP synchrone qui supprime environ 4,2 M correspondances, 8,4 M `match_items` et 2 M
+  anomalies sous le verrou de la campagne.
+- L'export n'a pas d'instantané : le refus `409 campaign_running` n'est vérifié qu'au début du
+  téléchargement. Une relance lancée pendant un téléchargement n'est pas bloquée ; les pages lues
+  ensuite (pages de 5 000 correspondances, une requête chacune) voient le nouvel état, et le fichier
+  peut alors mélanger deux états.
+- L'arrêt propre : sur SIGTERM, le worker ne prend plus de job mais laisse finir le job en cours
+  (les handlers ne reçoivent pas de signal d'arrêt) : un import (~2 min à 10M) ou une finalisation
+  (~85 s) dépasse le délai habituel d'un orchestrateur (30 s avant SIGKILL) ; le SIGKILL force alors
+  un rejeu, sûr (bail expiré, job idempotent), mais le travail en cours est refait.
+- Les traces de l'API : aucune trace HTTP ni pg (OpenTelemetry démarré avec `instrumentations: []`,
+  `packages/core/src/observability.ts`) ; seules les exécutions de jobs du worker ont des spans.
+- L'historique des runs : `run_stats` est écrit à chaque finalisation, mais l'API n'expose que les
+  campagnes et leur dernier run (`latestRun` : id et statut) ; ni `run_stats` ni la liste des runs
+  (pas de `GET /campaigns/:id/runs`).
