@@ -1,0 +1,400 @@
+{
+  "meta": {
+    "date": "2026-11-25T20:01:51.937Z",
+    "gitSha": "f4277c2da7adb5f8d36ac950b023f70227b5bfd4",
+    "gitDirty": false,
+    "command": "pnpm chaos-bench --size 10m --point pass3 --point pass1-post-commit",
+    "size": "10m",
+    "totalRows": 10000000,
+    "seed": 1,
+    "workers": 4,
+    "workerEnv": {
+      "WORKER_CONCURRENCY": "1",
+      "WORKER_LEASE_SECONDS": "60",
+      "WORKER_POLL_MS": "500",
+      "WORKER_MAX_ATTEMPTS": "3",
+      "IMPORT_BATCH_SIZE": "20000",
+      "WORKER_METRICS_PORT": "off",
+      "LOG_LEVEL": "info"
+    },
+    "database": "postgres://reconcile:***@127.0.0.1:55432/reconcile",
+    "node": "v26.5.0"
+  },
+  "reference": {
+    "campaignId": "1",
+    "runId": "1",
+    "runStatus": "completed",
+    "wallMs": 383257,
+    "timeline": {
+      "phases": {
+        "import": {
+          "start": 445,
+          "end": 126740
+        },
+        "pass1": {
+          "start": 131429,
+          "end": 164611
+        },
+        "pass2": {
+          "start": 164611,
+          "end": 186328
+        },
+        "pass3": {
+          "start": 186350,
+          "end": 303288
+        },
+        "finalize": {
+          "start": 303288,
+          "end": 383256
+        }
+      },
+      "runStartedAt": 131199,
+      "startRunMs": 4456,
+      "end": 383257
+    },
+    "kill": null,
+    "recovery": {
+      "restarts": 3,
+      "attemptsByKind": {
+        "import": {
+          "maxAttempts": 1,
+          "retried": 0
+        },
+        "finalize": {
+          "maxAttempts": 1,
+          "retried": 0
+        },
+        "pass2": {
+          "maxAttempts": 1,
+          "retried": 0
+        },
+        "pass3": {
+          "maxAttempts": 1,
+          "retried": 0
+        },
+        "pass1": {
+          "maxAttempts": 1,
+          "retried": 0
+        }
+      },
+      "killedJobsFinal": []
+    },
+    "logs": {
+      "jobFailed": 0,
+      "duplicateKeyRetries": 0,
+      "leaseLost": 0,
+      "importResumedFrom": [
+        0,
+        0
+      ],
+      "tail": []
+    },
+    "snapshot": {
+      "matches": [
+        "sha256:a9b078ba14a94a32833c6cf7e1490852f32ca42351511f62b75e47ed27c4caa4 lines=4185325"
+      ],
+      "anomalies": [
+        "sha256:bc468ff3406f68bf54c6aa51f5fe8d1040af3656b476ffa717e89fce762a1b8e lines=2064886"
+      ],
+      "stats": {
+        "imported": "10000000",
+        "matched": "6902782",
+        "unmatched": "3097218",
+        "anomalies": "2064886",
+        "match_rate": "0.6902782"
+      },
+      "counts": {
+        "ledger": 5166887,
+        "bank": 4833113,
+        "distinct_ids": 10000000,
+        "import_errors": 0,
+        "run_status": "completed",
+        "campaign_status": "completed"
+      }
+    },
+    "loadAvg": {
+      "start": 7.9892578125,
+      "end": 4.1962890625
+    }
+  },
+  "points": {
+    "pass3": [
+      {
+        "killAfterMs": 244819,
+        "loadAvg": {
+          "start": 4.02001953125,
+          "end": 4.04345703125
+        },
+        "outcome": "hit",
+        "identical": true,
+        "diff": {},
+        "chaos": {
+          "campaignId": "1",
+          "runId": "1",
+          "runStatus": "completed",
+          "wallMs": 447619,
+          "timeline": {
+            "phases": {
+              "import": {
+                "start": 467,
+                "end": 126919
+              },
+              "pass1": {
+                "start": 131857,
+                "end": 168061
+              },
+              "pass2": {
+                "start": 168061,
+                "end": 189728
+              },
+              "pass3": {
+                "start": 189728,
+                "end": 366177
+              },
+              "finalize": {
+                "start": 366177,
+                "end": 447596
+              }
+            },
+            "runStartedAt": 131721,
+            "startRunMs": 4798,
+            "end": 447619
+          },
+          "kill": {
+            "atMs": 244831,
+            "pid": 82405,
+            "runningJobs": [
+              {
+                "id": "105",
+                "kind": "pass3",
+                "attempts": 1,
+                "leaseLive": true,
+                "committedMatches": 0
+              }
+            ],
+            "imports": [
+              {
+                "side": "bank",
+                "status": "done",
+                "rowsCommitted": 4833113,
+                "totalRows": 4833113
+              },
+              {
+                "side": "ledger",
+                "status": "done",
+                "rowsCommitted": 5166887,
+                "totalRows": 5166887
+              }
+            ]
+          },
+          "recovery": {
+            "restarts": 4,
+            "attemptsByKind": {
+              "import": {
+                "maxAttempts": 1,
+                "retried": 0
+              },
+              "finalize": {
+                "maxAttempts": 1,
+                "retried": 0
+              },
+              "pass2": {
+                "maxAttempts": 1,
+                "retried": 0
+              },
+              "pass3": {
+                "maxAttempts": 2,
+                "retried": 1
+              },
+              "pass1": {
+                "maxAttempts": 1,
+                "retried": 0
+              }
+            },
+            "killedJobsFinal": [
+              {
+                "id": "105",
+                "kind": "pass3",
+                "status": "done",
+                "attempts": 2
+              }
+            ]
+          },
+          "logs": {
+            "jobFailed": 0,
+            "duplicateKeyRetries": 0,
+            "leaseLost": 0,
+            "importResumedFrom": [
+              0,
+              0
+            ],
+            "tail": []
+          }
+        },
+        "snapshot": {
+          "matches": [
+            "sha256:a9b078ba14a94a32833c6cf7e1490852f32ca42351511f62b75e47ed27c4caa4 lines=4185325"
+          ],
+          "anomalies": [
+            "sha256:bc468ff3406f68bf54c6aa51f5fe8d1040af3656b476ffa717e89fce762a1b8e lines=2064886"
+          ],
+          "stats": {
+            "imported": "10000000",
+            "matched": "6902782",
+            "unmatched": "3097218",
+            "anomalies": "2064886",
+            "match_rate": "0.6902782"
+          },
+          "counts": {
+            "ledger": 5166887,
+            "bank": 4833113,
+            "distinct_ids": 10000000,
+            "import_errors": 0,
+            "run_status": "completed",
+            "campaign_status": "completed"
+          }
+        },
+        "note": null
+      }
+    ],
+    "pass1-post-commit": [
+      {
+        "killAfterMs": 142490,
+        "loadAvg": {
+          "start": 4.04345703125,
+          "end": 3.35693359375
+        },
+        "outcome": "hit",
+        "identical": true,
+        "diff": {},
+        "chaos": {
+          "campaignId": "1",
+          "runId": "1",
+          "runStatus": "completed",
+          "wallMs": 470021,
+          "timeline": {
+            "phases": {
+              "import": {
+                "start": 429,
+                "end": 131679
+              },
+              "pass1": {
+                "start": 131769,
+                "end": 212894
+              },
+              "pass2": {
+                "start": 212894,
+                "end": 250734
+              },
+              "pass3": {
+                "start": 250734,
+                "end": 390514
+              },
+              "finalize": {
+                "start": 390514,
+                "end": 470019
+              }
+            },
+            "runStartedAt": 131658,
+            "startRunMs": 5246,
+            "end": 470021
+          },
+          "kill": {
+            "atMs": 142503,
+            "pid": 86137,
+            "runningJobs": [
+              {
+                "id": "7",
+                "kind": "pass1",
+                "attempts": 1,
+                "leaseLive": true,
+                "committedMatches": 45008
+              }
+            ],
+            "imports": [
+              {
+                "side": "bank",
+                "status": "done",
+                "rowsCommitted": 4833113,
+                "totalRows": 4833113
+              },
+              {
+                "side": "ledger",
+                "status": "done",
+                "rowsCommitted": 5166887,
+                "totalRows": 5166887
+              }
+            ]
+          },
+          "recovery": {
+            "restarts": 4,
+            "attemptsByKind": {
+              "import": {
+                "maxAttempts": 1,
+                "retried": 0
+              },
+              "finalize": {
+                "maxAttempts": 1,
+                "retried": 0
+              },
+              "pass2": {
+                "maxAttempts": 1,
+                "retried": 0
+              },
+              "pass3": {
+                "maxAttempts": 1,
+                "retried": 0
+              },
+              "pass1": {
+                "maxAttempts": 2,
+                "retried": 1
+              }
+            },
+            "killedJobsFinal": [
+              {
+                "id": "7",
+                "kind": "pass1",
+                "status": "done",
+                "attempts": 2
+              }
+            ]
+          },
+          "logs": {
+            "jobFailed": 0,
+            "duplicateKeyRetries": 0,
+            "leaseLost": 0,
+            "importResumedFrom": [
+              0,
+              0
+            ],
+            "tail": []
+          }
+        },
+        "snapshot": {
+          "matches": [
+            "sha256:a9b078ba14a94a32833c6cf7e1490852f32ca42351511f62b75e47ed27c4caa4 lines=4185325"
+          ],
+          "anomalies": [
+            "sha256:bc468ff3406f68bf54c6aa51f5fe8d1040af3656b476ffa717e89fce762a1b8e lines=2064886"
+          ],
+          "stats": {
+            "imported": "10000000",
+            "matched": "6902782",
+            "unmatched": "3097218",
+            "anomalies": "2064886",
+            "match_rate": "0.6902782"
+          },
+          "counts": {
+            "ledger": 5166887,
+            "bank": 4833113,
+            "distinct_ids": 10000000,
+            "import_errors": 0,
+            "run_status": "completed",
+            "campaign_status": "completed"
+          }
+        },
+        "note": null
+      }
+    ]
+  }
+}
