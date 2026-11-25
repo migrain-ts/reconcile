@@ -135,6 +135,7 @@ export async function evaluateAccuracy(pool: Pool, campaignId: string, truthPath
       continue;
     }
     if (l === '') continue;
+    // Truth line contract (truth.ts truthLine): `ledger_ids,bank_ids,category`, no quoting, ids pipe-joined and free of ',' and '|'.
     const [ledger = '', bank = '', c = ''] = l.split(',');
     const code = CAT_CODE.get(c as Category);
     if (code === undefined) throw new Error(`truth line ${n + 2}: unknown category "${c}"`);

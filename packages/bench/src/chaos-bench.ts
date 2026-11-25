@@ -233,7 +233,7 @@ function render(o: Record<string, unknown>): string {
       if (a.chaos) {
         const k = a.chaos.kill!;
         rows.push(
-          ['killed', `pid ${k.pid} at ${k.atMs} ms (SIGKILL), held ${k.runningJobs.map((j) => `${j.kind} job ${j.id} (attempt ${j.attempts}, committed matches ${j.committedMatches})`).join('; ') || 'no job'}`],
+          ['killed', `pid ${k.pid} at ${k.atMs} ms (exit signal ${k.signal ?? 'unknown'}), held ${k.runningJobs.map((j) => `${j.kind} job ${j.id} (attempt ${j.attempts}, committed matches ${j.committedMatches})`).join('; ') || 'no job'}`],
           ['killed jobs, final', a.chaos.recovery.killedJobsFinal.map((j) => `${j.kind} ${j.id} ${j.status} attempts ${j.attempts}`).join('; ') || '-'],
           ['run', `${a.chaos.runStatus} in ${(a.chaos.wallMs / 1000).toFixed(0)} s; job failed ${a.chaos.logs.jobFailed}, duplicate-key retries ${a.chaos.logs.duplicateKeyRetries}, lease lost ${a.chaos.logs.leaseLost}`],
           ['matches digest', a.snapshot?.matches[0] ?? ''],

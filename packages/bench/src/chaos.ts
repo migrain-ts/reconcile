@@ -81,6 +81,8 @@ export interface LogStats {
 export interface KillEvidence {
   atMs: number;
   pid: number;
+  /** signal the killed process actually exited with (child 'exit' event), e.g. SIGKILL. */
+  signal?: string | null;
   /** jobs the killed worker held (status running, its worker_id) right after its death. */
   runningJobs: { id: string; kind: string; attempts: number; leaseLive: boolean; committedMatches: number }[];
   imports: { side: string; status: string; rowsCommitted: number; totalRows: number }[];
@@ -275,7 +277,7 @@ export async function runPipeline(opts: PipelineOptions): Promise<PipelineResult
         const exited = once(w.child, 'exit');
         w.killed = true;
         w.child.kill('SIGKILL');
-        await exited;
+        const [, exitSignal] = (await exited) as [number | null, NodeJS.Signals | null];
         const atMs = now();
         const pid = w.child.pid!;
         const jobs = await pool.query(
@@ -288,6 +290,7 @@ export async function runPipeline(opts: PipelineOptions): Promise<PipelineResult
         kill = {
           atMs,
           pid,
+          signal: exitSignal,
           runningJobs: jobs.rows.map((r) => ({ id: r.id, kind: r.kind, attempts: r.attempts, leaseLive: r.lease_live, committedMatches: r.committed })),
           imports: imps.rows.map((r) => ({ side: r.side, status: r.status, rowsCommitted: Number(r.rows_committed), totalRows: totals[r.side]! })),
         };
