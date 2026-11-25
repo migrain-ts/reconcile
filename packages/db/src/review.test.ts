@@ -199,3 +199,28 @@ describe('relaunchCampaign', () => {
       expect(runs.rows[0].n).toBe(2);
     }));
 });
+
+describe('M2: no manual review while the campaign has an active run', () => {
+  it('validate, reject and resolve throw ReviewStateError(RUN_ACTIVE) and change nothing; allowed again once the run ended', () =>
+    withTestDb(async (pool) => {
+      const c = await campaign(pool);
+      const m = await match(pool, c, null, 'proposed', await tx(pool, c, 'ledger'), await tx(pool, c, 'bank'));
+      const a = await anomaly(pool, c, null);
+      await pool.query(`UPDATE campaigns SET status = 'running' WHERE id = $1`, [c]);
+      for (const act of [() => validateMatch(pool, m), () => rejectMatch(pool, m), () => resolveAnomaly(pool, a, 'dismissed')]) {
+        await expect(act()).rejects.toMatchObject({ name: 'ReviewStateError', code: 'RUN_ACTIVE' });
+      }
+      expect(await matchState(pool, m)).toEqual({ status: 'proposed', active: [true, true] });
+      expect((await pool.query('SELECT status FROM anomalies WHERE id = $1', [a])).rows[0].status).toBe('open');
+      await pool.query(`UPDATE campaigns SET status = 'completed' WHERE id = $1`, [c]);
+      await rejectMatch(pool, m);
+      await resolveAnomaly(pool, a, 'dismissed');
+      expect(await matchState(pool, m)).toEqual({ status: 'rejected', active: [false, false] });
+    }));
+
+  it('unknown ids stay NotFoundError', () =>
+    withTestDb(async (pool) => {
+      await expect(validateMatch(pool, '999')).rejects.toThrow(NotFoundError);
+      await expect(resolveAnomaly(pool, '999', 'accepted')).rejects.toThrow(NotFoundError);
+    }));
+});

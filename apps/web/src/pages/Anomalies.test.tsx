@@ -168,6 +168,17 @@ describe('Anomalies : file de revue', () => {
     expect(list.querySelector('[data-row-id="101"]')).not.toBeNull();
   });
 
+  it('a review refused because a run is active says the review resumes at its end', async () => {
+    seed();
+    on('POST', '/matches/101/reject', { error: 'campaign_running', code: 'RUN_ACTIVE', message: 'campaign 1 is running' }, 409);
+    renderAt('/anomalies');
+    const list = await matchList();
+    const row = await rowOf(list, '101');
+    fireEvent.click(within(row).getByRole('button', { name: 'Rejeter' }));
+    expect((await within(row).findByRole('alert')).textContent).toBe('Une exécution est en cours : la revue reprendra à sa fin.');
+    expect(list.querySelector('[data-row-id="101"]')).not.toBeNull();
+  });
+
   it('a held key (auto-repeat) or Shift+letter decides nothing; navigation keys still work', async () => {
     seed();
     on('POST', '/matches/101/validate', { id: '101', status: 'validated' });

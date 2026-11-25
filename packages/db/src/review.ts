@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { analyzeTransactions, CampaignNotFoundError, inTx, RunAlreadyActiveError, startRunIn, transitionCampaign } from './campaigns.js';
 
-export type ReviewErrorCode = 'MATCH_REJECTED' | 'ANOMALY_ALREADY_RESOLVED';
+export type ReviewErrorCode = 'MATCH_REJECTED' | 'ANOMALY_ALREADY_RESOLVED' | 'RUN_ACTIVE';
 
 /** A review action not allowed from the current status (e.g. validating a rejected match). */
 export class ReviewStateError extends Error {
@@ -24,8 +24,25 @@ export class NotFoundError extends Error {
   }
 }
 
-/** Status of a match, row-locked (FOR UPDATE) until the caller's transaction ends. */
+/**
+ * No manual review while the campaign has an active run (ReviewStateError RUN_ACTIVE): pass 3 loads
+ * the rejected pairs once per job, so a rejection mid-run could be re-proposed in that run (R25), and
+ * validate/resolve would race finalize. Locks the campaign row FOR SHARE first (lock order campaign ->
+ * row, as startRun / relaunch / refreshRunStatus): no run can start before this review commits, and
+ * FOR SHARE does not conflict with the FOR KEY SHARE of the workers' FK inserts.
+ */
+async function lockCampaignIdle(c: PoolClient, table: 'matches' | 'anomalies', id: string): Promise<void> {
+  const owner = await c.query(`SELECT campaign_id FROM ${table} WHERE id = $1`, [id]);
+  if (!owner.rows[0]) throw new NotFoundError(table === 'matches' ? 'match' : 'anomaly', id);
+  const camp = await c.query('SELECT status FROM campaigns WHERE id = $1 FOR SHARE', [owner.rows[0].campaign_id]);
+  if (camp.rows[0]?.status === 'running') {
+    throw new ReviewStateError('RUN_ACTIVE', `campaign ${owner.rows[0].campaign_id} is running; review it once the run ended`);
+  }
+}
+
+/** Status of a match, row-locked (FOR UPDATE) until the caller's transaction ends; campaign idle. */
 async function lockMatch(c: PoolClient, matchId: string): Promise<string> {
+  await lockCampaignIdle(c, 'matches', matchId);
   const r = await c.query('SELECT status FROM matches WHERE id = $1 FOR UPDATE', [matchId]);
   if (!r.rows[0]) throw new NotFoundError('match', matchId);
   return r.rows[0].status;
@@ -66,6 +83,7 @@ export async function resolveAnomaly(
 ): Promise<void> {
   if (resolution !== 'accepted' && resolution !== 'dismissed') throw new RangeError(`invalid resolution ${String(resolution)}`);
   await inTx(pool, async (c) => {
+    await lockCampaignIdle(c, 'anomalies', anomalyId);
     const r = await c.query('SELECT status FROM anomalies WHERE id = $1 FOR UPDATE', [anomalyId]);
     if (!r.rows[0]) throw new NotFoundError('anomaly', anomalyId);
     const status: string = r.rows[0].status;

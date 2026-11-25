@@ -49,7 +49,10 @@ function toHttp(err: FastifyError | Error): { status: number; body: Record<strin
   if (err instanceof NotFoundError || err instanceof CampaignNotFoundError) {
     return { status: 404, body: { error: 'not_found', message: err.message } };
   }
-  if (err instanceof ReviewStateError) return { status: 409, body: { error: 'conflict', code: err.code, message: err.message } };
+  if (err instanceof ReviewStateError) {
+    // RUN_ACTIVE: same public error as the export of a running campaign.
+    return { status: 409, body: { error: err.code === 'RUN_ACTIVE' ? 'campaign_running' : 'conflict', code: err.code, message: err.message } };
+  }
   if (err instanceof RunAlreadyActiveError) return { status: 409, body: { error: 'conflict', code: 'RUN_ALREADY_ACTIVE', message: err.message } };
   if (err instanceof ImportStateError) {
     return { status: 409, body: { error: err.code === 'FILE_MISSING' ? 'file_missing' : 'conflict', code: err.code, message: err.message } };

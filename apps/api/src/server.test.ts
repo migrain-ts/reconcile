@@ -744,6 +744,23 @@ describe('export', () => {
       expect(json.delta).toBeLessThan(100);
     }), 300_000);
 
+  it('refuses manual review while the campaign runs (409 campaign_running, code RUN_ACTIVE)', () =>
+    withApp(async (app, pool) => {
+      const c = await createCampaign(app);
+      const m = (await pool.query(`INSERT INTO matches (campaign_id, pass, score, status, kind) VALUES ($1, 3, 0.8, 'proposed', 'one_to_one') RETURNING id`, [c])).rows[0].id;
+      const a = (await pool.query(`INSERT INTO anomalies (campaign_id, type) VALUES ($1, 'orphan_ledger') RETURNING id`, [c])).rows[0].id;
+      await pool.query(`UPDATE campaigns SET status = 'running' WHERE id = $1`, [c]);
+      for (const [url, payload] of [
+        [`/matches/${m}/validate`, undefined],
+        [`/matches/${m}/reject`, undefined],
+        [`/anomalies/${a}/resolve`, { resolution: 'accepted' }],
+      ] as const) {
+        const r = await app.inject({ method: 'POST', url, payload });
+        expect(r.statusCode).toBe(409);
+        expect(r.json()).toMatchObject({ error: 'campaign_running', code: 'RUN_ACTIVE' });
+      }
+    }));
+
   it('refuses to export a running campaign (409 campaign_running)', () =>
     withApp(async (app, pool) => {
       const c = await createCampaign(app);

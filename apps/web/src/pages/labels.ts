@@ -98,6 +98,7 @@ const MESSAGES: Record<string, string> = {
   IMPORT_MATCHED: 'Cet import a des transactions rapprochées : il ne peut pas être supprimé.',
   MATCH_REJECTED: 'Ce rapprochement a déjà été rejeté : il ne peut plus être validé. Actualisez la page.',
   ANOMALY_ALREADY_RESOLVED: 'Cette anomalie a déjà été traitée avec une autre décision. Actualisez la page.',
+  RUN_ACTIVE: 'Une exécution est en cours : la revue reprendra à sa fin.',
   campaign_running: 'La campagne est en cours de rapprochement : réessayez une fois le rapprochement terminé.',
   conflict: 'Action refusée : la campagne est en cours de rapprochement ou déjà terminée.',
   payload_too_large: 'Ce fichier est trop volumineux.',
