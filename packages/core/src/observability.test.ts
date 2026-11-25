@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { Writable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { createLogger, createMetrics, initTracing, loggerOptions } from './observability.js';
@@ -18,6 +18,26 @@ describe('observability', () => {
       const used = [...expr.matchAll(/([a-zA-Z_:][a-zA-Z0-9_:]*)\s*[{[]/g)].map((m) => m[1]!);
       expect(used.length, expr).toBeGreaterThan(0);
       for (const u of used) expect(names, `${u} in ${expr}`).toContain(u.replace(/_(bucket|sum|count)$/, ''));
+      // Labels in `by (...)` and `{...}` must be declared by those metrics (+ le, and the scrape labels job/instance).
+      const declared = new Set(['le', 'job', 'instance']);
+      for (const u of used) {
+        const m = registry.getSingleMetric(u.replace(/_(bucket|sum|count)$/, '')) as unknown as { labelNames?: string[] };
+        for (const l of m.labelNames ?? []) declared.add(l);
+      }
+      const labels = [
+        ...[...expr.matchAll(/\bby\s*\(([^)]*)\)/g)].flatMap((m) => m[1]!.split(',')),
+        ...[...expr.matchAll(/\{([^}]*)\}/g)].flatMap((m) => m[1]!.split(',').map((p) => p.split(/=~|!=|!~|=/)[0]!)),
+      ].map((l) => l.trim()).filter(Boolean);
+      for (const l of labels) expect(declared, `label ${l} in ${expr}`).toContain(l);
+    }
+  });
+
+  it('the main @reconcile/core entry stays free of pino / prom-client / @opentelemetry', () => {
+    const src = new URL('.', import.meta.url);
+    const index = readFileSync(new URL('index.ts', src), 'utf8');
+    expect(index).not.toMatch(/observability/);
+    for (const f of readdirSync(src).filter((f) => f.endsWith('.ts') && !f.startsWith('observability'))) {
+      expect(readFileSync(new URL(f, src), 'utf8'), f).not.toMatch(/from ['"](pino|prom-client|@opentelemetry\/)/);
     }
   });
 

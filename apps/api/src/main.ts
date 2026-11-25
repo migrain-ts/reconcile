@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { createLogger, createMetrics, initTracing, loggerOptions } from '@reconcile/core';
+import { createLogger, createMetrics, initTracing, loggerOptions } from '@reconcile/core/observability';
 import { createPool, runMigrations } from '@reconcile/db';
 import { parseApiConfig } from './config.js';
 import { buildServer } from './server.js';
@@ -26,15 +26,24 @@ const stop = (code: number) => async () => {
   if (closing) process.exit(code); // second signal: force exit
   closing = true;
   app.log.info('shutting down');
+  let exitCode = 0;
   try {
     await app.close(); // stops accepting, ends SSE streams, waits for in-flight requests
-    await pool.end();
-    await stopTracing?.();
   } catch (err) {
     app.log.error({ err }, 'shutdown failed');
-    process.exit(1);
+    exitCode = 1;
+  } finally {
+    try {
+      await stopTracing?.(); // flush pending spans; a failure is logged, not fatal
+    } catch (err) {
+      app.log.error({ err }, 'tracing shutdown failed');
+    }
+    await pool.end().catch((err) => {
+      app.log.error({ err }, 'pool end failed');
+      exitCode = 1;
+    });
   }
-  process.exit(0);
+  process.exit(exitCode);
 };
 process.on('SIGTERM', stop(143));
 process.on('SIGINT', stop(130));

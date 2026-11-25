@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { Registry } from '@reconcile/core';
+import type { Registry } from '@reconcile/core/observability';
 
 export interface MetricsServer {
   /** Bound port (the ephemeral one when started with port 0). */

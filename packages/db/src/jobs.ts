@@ -121,21 +121,24 @@ export async function fail(
   );
 }
 
+
 /**
- * Age in seconds of the oldest queued job that claimNext could take now (same phase-barrier
- * predicate), 0 when there is none. Measured from `created_at` (enqueue time). One statement:
- * the queued rows are read through `jobs_claim_idx` (status prefix), the barrier probes use
- * `jobs_run_idx`.
+ * Ids of the queued jobs claimNext could take now (same phase-barrier predicate), in claim order
+ * (phase, id), at most `limit`. Read through `jobs_claim_idx` (status prefix, already in
+ * (phase, id) order: no sort), barrier probes on `jobs_run_idx`. The worker's queue lag sampler
+ * remembers when it first saw each id claimable (jobs carry no "became claimable" timestamp).
  */
-export const QUEUE_LAG_SQL = `
-SELECT coalesce(extract(epoch FROM now() - min(j.created_at)), 0)::float8 AS lag
+export const CLAIMABLE_IDS_SQL = `
+SELECT j.id
 FROM jobs j
 WHERE j.status = 'queued'
   AND (j.run_id IS NULL OR NOT EXISTS (
     SELECT 1 FROM jobs b
-    WHERE b.run_id = j.run_id AND b.phase < j.phase AND b.status IN ('queued', 'running')))`;
+    WHERE b.run_id = j.run_id AND b.phase < j.phase AND b.status IN ('queued', 'running')))
+ORDER BY j.phase, j.id
+LIMIT $1`;
 
-export async function queueLagSeconds(db: Pool | PoolClient): Promise<number> {
-  const { rows } = await db.query(QUEUE_LAG_SQL);
-  return Number(rows[0].lag);
+export async function claimableQueuedJobIds(db: Pool | PoolClient, limit = 1000): Promise<string[]> {
+  const { rows } = await db.query(CLAIMABLE_IDS_SQL, [limit]);
+  return rows.map((r) => r.id as string);
 }

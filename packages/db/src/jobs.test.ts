@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
-import { claimNext, complete, enqueue, fail, heartbeat, QUEUE_LAG_SQL, queueLagSeconds } from './jobs.js';
+import { CLAIMABLE_IDS_SQL, claimableQueuedJobIds, claimNext, complete, enqueue, fail, heartbeat } from './jobs.js';
 import type { NewJob } from './jobs.js';
 import { withTestDb } from './testing.js';
 
@@ -172,22 +172,25 @@ describe('jobs queue', () => {
       expect(r).toMatchObject({ status: 'failed', error: 'e2' });
     }));
 
-  it('queue lag: oldest claimable queued job, index-served among many finished jobs', () =>
+  it('claimable queued ids: barrier respected, claim order, limit, index-served among many finished jobs', () =>
     withTestDb(async (pool) => {
-      expect(await queueLagSeconds(pool)).toBe(0);
-      // 20k finished jobs of 400 runs, 40 queued.
+      expect(await claimableQueuedJobIds(pool)).toEqual([]);
+      // 20k finished jobs of 400 runs; 40 runs with a queued phase-1 and a queued phase-4 job.
       await pool.query(
-        `INSERT INTO jobs (run_id, campaign_id, kind, phase, status, created_at)
-         SELECT g % 400, 1, 'pass1', 1, 'done', now() - interval '2 hours' FROM generate_series(1, 20000) g`,
+        `INSERT INTO jobs (run_id, campaign_id, kind, phase, status)
+         SELECT g % 400, 1, 'pass1', 1, 'done' FROM generate_series(1, 20000) g`,
       );
       await enqueue(pool, Array.from({ length: 40 }, (_, i) => job({ runId: String(1000 + i), phase: 1 })));
-      await pool.query(`UPDATE jobs SET created_at = now() - interval '30 seconds' WHERE status = 'queued'`);
+      await enqueue(pool, Array.from({ length: 40 }, (_, i) => job({ runId: String(1000 + i), phase: 4, kind: 'pass3' })));
+      await enqueue(pool, [job({ runId: null, kind: 'import', phase: 0 })]);
       await pool.query('ANALYZE jobs');
-      const lag = await queueLagSeconds(pool);
-      expect(lag).toBeGreaterThanOrEqual(30);
-      expect(lag).toBeLessThan(60);
-      const plan = (await pool.query(`EXPLAIN ${QUEUE_LAG_SQL}`)).rows.map((r) => r['QUERY PLAN']).join('\n');
-      expect(plan).toMatch(/Index Scan using jobs_claim_idx on jobs j|Bitmap Index Scan on jobs_claim_idx/);
-      expect(plan).not.toMatch(/Seq Scan/);
+      const { rows } = await pool.query(`SELECT id FROM jobs WHERE status = 'queued' AND phase < 4 ORDER BY phase, id`);
+      expect(rows).toHaveLength(41);
+      expect(await claimableQueuedJobIds(pool)).toEqual(rows.map((r) => r.id)); // phase-4 jobs blocked
+      expect(await claimableQueuedJobIds(pool, 5)).toEqual(rows.slice(0, 5).map((r) => r.id));
+      const plan = (await pool.query(`EXPLAIN ${CLAIMABLE_IDS_SQL}`, [1000])).rows.map((r) => r['QUERY PLAN']).join('\n');
+      expect(plan).toMatch(/Index Scan using jobs_claim_idx on jobs j/);
+      expect(plan).toMatch(/Index Scan using jobs_run_idx on jobs b/);
+      expect(plan).not.toMatch(/Seq Scan|Sort/);
     }));
 });

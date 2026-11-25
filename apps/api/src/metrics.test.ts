@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { createMetrics } from '@reconcile/core';
+import { createMetrics } from '@reconcile/core/observability';
 import { withTestDb } from '@reconcile/db/testing';
 import { buildServer } from './server.js';
 

@@ -57,7 +57,7 @@ export function createMetrics(registry: Registry = new Registry()) {
     }),
     queueLag: new Gauge({
       name: 'reconcile_job_queue_lag_seconds',
-      help: 'Age of the oldest queued claimable job (0 when none), sampled by the worker',
+      help: 'Seconds since the oldest currently claimable queued job became claimable (first seen by the worker sampler; 0 when none)',
       registers,
     }),
     httpDuration: new Histogram({

@@ -160,6 +160,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
+      "description": "Seconds since the oldest currently claimable queued job (phase barrier respected) became claimable, as first seen by the worker's sampler (every 5 s); 0 when none. Reset by a worker restart.",
       "gridPos": {
         "h": 8,
         "w": 12,

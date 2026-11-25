@@ -1,11 +1,11 @@
 import type { Pool } from 'pg';
 import { trace, type Tracer } from '@opentelemetry/api';
-import { createLogger, withJobSpan, type Metrics } from '@reconcile/core';
+import { createLogger, withJobSpan, type Metrics } from '@reconcile/core/observability';
 import * as realQueue from '@reconcile/db';
 import type { Job, JobKind } from '@reconcile/db';
 
 /** Queue operations; injectable for tests. */
-export type Queue = Pick<typeof realQueue, 'claimNext' | 'heartbeat' | 'complete' | 'fail'>;
+export type Queue = Pick<typeof realQueue, 'claimNext' | 'heartbeat' | 'complete' | 'fail' | 'claimableQueuedJobIds'>;
 
 export interface Logger {
   info(obj: object, msg?: string): void;
@@ -67,6 +67,8 @@ async function execute(opts: RunWorkerOptions, ctx: JobContext, job: Job): Promi
   const { heartbeat, complete, fail } = opts.queue ?? realQueue;
   const handler = opts.handlers[job.kind];
   const tracer = opts.tracer ?? trace.getTracer('reconcile-worker');
+  // reconcile_jobs_total is counted per execution, from this worker's view: done/retried/failed are
+  // counted even when complete()/fail() was a no-op in the DB because the lease had been lost.
   const count = (status: 'done' | 'retried' | 'failed' | 'lease_lost'): void => metrics?.jobs.inc({ kind: job.kind, status });
   let leaseLost = false;
   const timer = setInterval(() => {
@@ -144,11 +146,36 @@ async function slotLoop(opts: RunWorkerOptions, slot: number): Promise<void> {
   }
 }
 
-/** Samples reconcile_job_queue_lag_seconds every lagSampleMs until abort (one indexed query). */
+/**
+ * Queue lag tracker: remembers when each job id was first seen claimable; returns the age in seconds
+ * of the oldest currently claimable one (0 when none) and forgets ids no longer claimable. Jobs carry
+ * no "became claimable" time (all jobs of a run share the run's created_at), hence this memory.
+ */
+export function createLagTracker(): (claimableIds: string[], nowMs: number) => number {
+  const firstSeen = new Map<string, number>();
+  return (ids, now) => {
+    const current = new Set(ids);
+    for (const id of firstSeen.keys()) if (!current.has(id)) firstSeen.delete(id);
+    let oldest = now;
+    for (const id of ids) {
+      const t = firstSeen.get(id) ?? now;
+      firstSeen.set(id, t);
+      if (t < oldest) oldest = t;
+    }
+    return (now - oldest) / 1000;
+  };
+}
+
+/**
+ * Samples reconcile_job_queue_lag_seconds every lagSampleMs until abort: one indexed query for the
+ * claimable queued ids (at most 1000, claim order) fed to the tracker. A worker restart resets it.
+ */
 async function lagLoop(opts: RunWorkerOptions, metrics: Metrics): Promise<void> {
+  const queue = opts.queue ?? realQueue;
+  const track = createLagTracker();
   while (!opts.signal.aborted) {
     try {
-      metrics.queueLag.set(await realQueue.queueLagSeconds(opts.pool));
+      metrics.queueLag.set(track(await queue.claimableQueuedJobIds(opts.pool, 1000), Date.now()));
     } catch (e) {
       opts.logger!.warn({ err: String(e) }, 'queue lag sample failed');
     }

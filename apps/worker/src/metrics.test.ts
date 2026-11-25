@@ -6,14 +6,15 @@ import { describe, expect, it } from 'vitest';
 import type { Pool } from 'pg';
 import { SpanStatusCode } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace';
-import { createLogger, createMetrics, defaultRuleSet, type Metrics } from '@reconcile/core';
+import { defaultRuleSet } from '@reconcile/core';
+import { createLogger, createMetrics, type Metrics } from '@reconcile/core/observability';
 import * as db from '@reconcile/db';
 import { enqueue, type Job, type JobKind } from '@reconcile/db';
 import { withTestDb } from '@reconcile/db/testing';
 import { presets, registerImport } from '@reconcile/ingest';
 import { handlers } from './handlers/index.js';
 import { startMetricsServer } from './metricsServer.js';
-import { runWorker, type Handler } from './runtime.js';
+import { createLagTracker, runWorker, type Handler } from './runtime.js';
 
 const silent = { info() {}, warn() {}, error() {} };
 const base = { leaseSeconds: 30, maxAttempts: 3, pollMs: 10, logger: silent };
@@ -215,28 +216,40 @@ describe('worker observability', () => {
       }
     }));
 
-  it('queue lag: age of the oldest claimable queued job, 0 when none', () =>
+  it('lag tracker: age since first seen claimable, pruned when no longer claimable, 0 when none', () => {
+    const track = createLagTracker();
+    expect(track([], 1000)).toBe(0);
+    expect(track(['a'], 1000)).toBe(0); // first sample: just seen
+    expect(track(['a', 'b'], 3000)).toBe(2); // a seen 2 s ago
+    expect(track(['b'], 4000)).toBe(1); // a claimed: pruned, b seen at 3000
+    expect(track(['a'], 5000)).toBe(0); // a again: a new first-seen time
+    expect(track([], 6000)).toBe(0);
+  });
+
+  it('queue lag through the sampler: blocked jobs ignored until the barrier lifts, then counted from that moment', () =>
     withTestDb(async (pool) => {
       const metrics = createMetrics();
-      const lag = async () => sample(await metrics.registry.metrics(), 'reconcile_job_queue_lag_seconds');
+      const lag = async () => sample(await metrics.registry.metrics(), 'reconcile_job_queue_lag_seconds') ?? -1;
       const ac = new AbortController();
       // concurrency 0: only the lag sampler runs, nothing is claimed.
       const p = runWorker({ ...base, pool, handlers: {}, concurrency: 0, signal: ac.signal, metrics, lagSampleMs: 10 });
       try {
-        await new Promise((r) => setTimeout(r, 50));
-        expect(await lag()).toBe(0);
+        await until(async () => (await lag()) === 0); // empty queue
         const { campaignId, runId } = await setupRun(pool);
         // Behind a phase barrier (a phase-0 job of the same run still running): not claimable, not counted.
-        await addJob(pool, runId, campaignId, 'import', 0);
+        const first = await addJob(pool, runId, campaignId, 'import', 0);
         await pool.query(`UPDATE jobs SET status = 'running'`);
         const blocked = await addJob(pool, runId, campaignId, 'pass1', 1);
         await pool.query(`UPDATE jobs SET created_at = now() - interval '1 hour' WHERE id = $1`, [blocked]);
-        await new Promise((r) => setTimeout(r, 50));
+        await new Promise((r) => setTimeout(r, 100));
         expect(await lag()).toBe(0);
-        const old = await addJob(pool, null, campaignId, 'import');
-        await pool.query(`UPDATE jobs SET created_at = now() - interval '60 seconds' WHERE id = $1`, [old]);
-        await until(async () => ((await lag()) ?? 0) >= 60);
-        expect(await lag()).toBeLessThan(120);
+        // Barrier lifts: the job counts from now, not from its run's created_at (1 h ago).
+        await pool.query(`UPDATE jobs SET status = 'done' WHERE id = $1`, [first]);
+        await until(async () => (await lag()) > 0.05);
+        expect(await lag()).toBeLessThan(5);
+        // Claimed (no longer queued): pruned, back to 0.
+        await pool.query(`UPDATE jobs SET status = 'running' WHERE id = $1`, [blocked]);
+        await until(async () => (await lag()) === 0);
       } finally {
         ac.abort();
         await p;

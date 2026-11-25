@@ -10,7 +10,7 @@ import {
   validatorCompiler,
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
-import type { Metrics } from '@reconcile/core';
+import type { Metrics } from '@reconcile/core/observability';
 import {
   CampaignNotFoundError,
   ImportStateError,
