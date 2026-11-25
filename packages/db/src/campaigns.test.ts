@@ -1,6 +1,6 @@
 import { defaultRuleSet } from '@reconcile/core';
 import type { Pool } from 'pg';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   InvalidTransitionError,
   CampaignNotFoundError,
@@ -8,6 +8,7 @@ import {
   createCampaign,
   markImportsDone,
   refreshRunStatus,
+  refreshStaleRuns,
   startRun,
   transitionCampaign,
 } from './campaigns.js';
@@ -303,6 +304,58 @@ describe('R32: a job failed by lease expiry inside claimNext refreshes its run',
       await dead(pool, first);
       expect((await claimNext(pool, 'w', 60, 3))?.kind).toBe('pass1'); // another queued pass1 job
       expect(await jobStatus(pool, first)).toBe('failed');
+      expect(await runStatus(pool, runId)).toBe('running');
+      expect(await status(pool, id)).toBe('running');
+    }));
+
+  it('a throw while refreshing the expired runs does not fail the claim', () =>
+    withTestDb(async (pool) => {
+      const id = await readyCampaign(pool);
+      const { runId } = await startRun(pool, id);
+      const first = (await pool.query(`SELECT min(id) AS id FROM jobs WHERE run_id = $1`, [runId])).rows[0].id;
+      await dead(pool, first);
+      // The SELECT on campaign_runs after the expiry UPDATE committed fails (e.g. connection reset).
+      const flaky = new Proxy(pool, {
+        get(target, prop, receiver) {
+          if (prop !== 'query') return Reflect.get(target, prop, receiver);
+          return (sql: unknown, ...rest: unknown[]) =>
+            typeof sql === 'string' && sql.includes('FROM campaign_runs')
+              ? Promise.reject(new Error('connection reset'))
+              : (target.query as (...a: unknown[]) => unknown).call(target, sql, ...rest);
+        },
+      });
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        expect((await claimNext(flaky, 'w', 60, 3))?.kind).toBe('pass1');
+        expect(spy).toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await jobStatus(pool, first)).toBe('failed');
+    }));
+});
+
+describe('I1: a run left running with no pending job is healed by refreshStaleRuns', () => {
+  const runStatus = async (pool: Pool, runId: string) =>
+    (await pool.query('SELECT status FROM campaign_runs WHERE id = $1', [runId])).rows[0].status;
+
+  it('last job done but never refreshed (worker killed after complete): the sweep finalizes run and campaign', () =>
+    withTestDb(async (pool) => {
+      const id = await readyCampaign(pool);
+      const { runId } = await startRun(pool, id);
+      await setJobs(pool, runId, 'done'); // committed, refreshRunStatus never called: the crash window
+      expect(await runStatus(pool, runId)).toBe('running');
+      expect(await refreshStaleRuns(pool)).toEqual([runId]);
+      expect(await runStatus(pool, runId)).toBe('completed');
+      expect(await status(pool, id)).toBe('completed');
+      expect(await refreshStaleRuns(pool)).toEqual([]); // nothing left to heal
+    }));
+
+  it('a run with pending jobs is left alone', () =>
+    withTestDb(async (pool) => {
+      const id = await readyCampaign(pool);
+      const { runId } = await startRun(pool, id);
+      expect(await refreshStaleRuns(pool)).toEqual([]);
       expect(await runStatus(pool, runId)).toBe('running');
       expect(await status(pool, id)).toBe('running');
     }));

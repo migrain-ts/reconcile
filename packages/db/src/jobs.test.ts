@@ -68,6 +68,25 @@ describe('jobs queue', () => {
       expect(r.error).toBe('lease expired after max attempts');
     }));
 
+  it('import job expired at maxAttempts -> its import is failed too (retry/delete possible); a done import is kept', () =>
+    withTestDb(async (pool) => {
+      const c = (await pool.query(`INSERT INTO campaigns (name) VALUES ('c') RETURNING id`)).rows[0].id;
+      const imp = async (status: string) =>
+        (await pool.query(`INSERT INTO imports (campaign_id, side, sha256, status) VALUES ($1, 'ledger', $2, $3) RETURNING id`, [
+          c,
+          status,
+          status,
+        ])).rows[0].id as string;
+      const crashed = await imp('running');
+      const done = await imp('done');
+      await enqueue(pool, [crashed, done].map((importId) => job({ runId: null, campaignId: c, kind: 'import', phase: 0, params: { importId } })));
+      await pool.query(`UPDATE jobs SET status = 'running', attempts = 3, worker_id = 'dead', lease_until = now() - interval '1 second'`);
+      expect(await claimNext(pool, 'w', 60, 3)).toBeNull();
+      const st = async (id: string) => (await pool.query('SELECT status FROM imports WHERE id = $1', [id])).rows[0].status;
+      expect(await st(crashed)).toBe('failed');
+      expect(await st(done)).toBe('done');
+    }));
+
   it('phase barrier: phase 2 waits for phase 1 queued/running; done or failed lifts it', () =>
     withTestDb(async (pool) => {
       await enqueue(pool, [job({ phase: 2, kind: 'pass2' }), job({ phase: 1 })]);

@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
 import type { Pool } from 'pg';
 import { trace, type Tracer } from '@opentelemetry/api';
 import { createLogger, withJobSpan, type Metrics } from '@reconcile/core/observability';
@@ -43,6 +45,8 @@ export interface RunWorkerOptions {
   metrics?: Metrics;
   /** Queue lag sampling period (default 5000 ms). */
   lagSampleMs?: number;
+  /** Stale-run sweep period (default 30000 ms): see refreshStaleRuns. */
+  sweepMs?: number;
   /** Defaults to the global @opentelemetry/api tracer (a no-op unless initTracing started the SDK). */
   tracer?: Tracer;
 }
@@ -129,10 +133,10 @@ async function refreshRun(pool: Pool, ctx: JobContext, job: Job): Promise<void> 
   }
 }
 
-async function slotLoop(opts: RunWorkerOptions, slot: number): Promise<void> {
+async function slotLoop(opts: RunWorkerOptions, slot: number, runtimeId: string): Promise<void> {
   const { pool, signal, pollMs, leaseSeconds, maxAttempts } = opts;
   const logger = opts.logger!;
-  const slotCtx: JobContext = { pool, logger, workerId: `${process.pid}-${slot}`, metrics: opts.metrics };
+  const slotCtx: JobContext = { pool, logger, workerId: `${runtimeId}-${slot}`, metrics: opts.metrics };
   while (!signal.aborted) {
     try {
       const job = await (opts.queue ?? realQueue).claimNext(pool, slotCtx.workerId, leaseSeconds, maxAttempts);
@@ -189,13 +193,34 @@ async function lagLoop(opts: RunWorkerOptions, metrics: Metrics): Promise<void> 
 }
 
 /**
- * One async loop per slot (+ the queue lag sampler when metrics are on); resolves once abort was
- * signalled and all in-flight jobs ended.
+ * Self-heal: every sweepMs (and once at start), refreshes the runs left queued|running with no
+ * pending job (their last refreshRunStatus never committed: worker killed after complete(), DB
+ * error...). Without it such a run, and its campaign, stayed 'running' forever. Best effort: logged.
+ */
+async function sweepLoop(opts: RunWorkerOptions): Promise<void> {
+  while (!opts.signal.aborted) {
+    try {
+      const healed = await realQueue.refreshStaleRuns(opts.pool);
+      if (healed.length) opts.logger!.warn({ runIds: healed }, 'stale runs refreshed');
+    } catch (e) {
+      opts.logger!.warn({ err: String(e) }, 'stale run sweep failed');
+    }
+    await sleep(opts.sweepMs ?? 30_000, opts.signal);
+  }
+}
+
+/**
+ * One async loop per slot (+ the stale-run sweep, + the queue lag sampler when metrics are on);
+ * resolves once abort was signalled and all in-flight jobs ended. Worker ids are
+ * `<hostname>-<pid>-<8 hex>-<slot>`: ownership (heartbeat/complete/fail) is checked by worker_id
+ * only, and identical containers share small pids, so the pid alone is not unique.
  */
 export async function runWorker(options: RunWorkerOptions): Promise<void> {
   const opts = { ...options, logger: options.logger ?? createLogger() };
+  const runtimeId = `${hostname()}-${process.pid}-${randomUUID().slice(0, 8)}`;
   await Promise.all([
-    ...Array.from({ length: opts.concurrency }, (_, slot) => slotLoop(opts, slot)),
+    ...Array.from({ length: opts.concurrency }, (_, slot) => slotLoop(opts, slot, runtimeId)),
+    sweepLoop(opts),
     ...(opts.metrics ? [lagLoop(opts, opts.metrics)] : []),
   ]);
 }

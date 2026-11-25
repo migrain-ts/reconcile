@@ -1,3 +1,4 @@
+import { hostname } from 'node:os';
 import { describe, expect, it } from 'vitest';
 import type { Pool } from 'pg';
 import * as db from '@reconcile/db';
@@ -87,7 +88,40 @@ describe('runWorker', () => {
       await p;
       expect(max).toBe(3);
       expect(ids.size).toBeGreaterThan(1);
-      for (const id of ids) expect(id).toMatch(new RegExp(`^${process.pid}-[0-2]$`));
+      for (const id of ids) expect(id).toMatch(new RegExp(`^${hostname()}-${process.pid}-[0-9a-f]{8}-[0-2]$`));
+    }));
+
+  it('two runtimes of the same process get distinct worker ids (no pid-only ownership)', () =>
+    withTestDb(async (pool) => {
+      await addJobs(pool, 6);
+      const seen = new Set<string>();
+      const handler: Handler = async (ctx) => {
+        seen.add(ctx.workerId);
+        await new Promise((r) => setTimeout(r, 30));
+      };
+      const a = new AbortController();
+      const b = new AbortController();
+      const pa = runWorker({ ...base, pool, handlers: { import: handler }, concurrency: 1, signal: a.signal });
+      const pb = runWorker({ ...base, pool, handlers: { import: handler }, concurrency: 1, signal: b.signal });
+      await until(async () => (await statuses(pool)).every((s) => s.status === 'done'));
+      a.abort();
+      b.abort();
+      await Promise.all([pa, pb]);
+      const slot0 = [...seen].filter((id) => id.endsWith('-0'));
+      expect(slot0).toHaveLength(2); // same pid, same slot, two ids
+    }));
+
+  it('stale-run sweep: a run whose last job ended without a refresh is finalized by an idle worker', () =>
+    withTestDb(async (pool) => {
+      const c = (await pool.query(`INSERT INTO campaigns (name, status) VALUES ('c', 'running') RETURNING id`)).rows[0].id;
+      const r = (await pool.query(`INSERT INTO campaign_runs (campaign_id, status) VALUES ($1, 'running') RETURNING id`, [c])).rows[0].id;
+      await pool.query(`INSERT INTO jobs (run_id, campaign_id, kind, phase, status, attempts) VALUES ($1, $2, 'finalize', 6, 'done', 1)`, [r, c]);
+      const ac = new AbortController();
+      const p = runWorker({ ...base, pool, handlers: {}, concurrency: 1, sweepMs: 20, signal: ac.signal });
+      await until(async () => (await pool.query('SELECT status FROM campaigns WHERE id = $1', [c])).rows[0].status === 'completed');
+      ac.abort();
+      await p;
+      expect((await pool.query('SELECT status FROM campaign_runs WHERE id = $1', [r])).rows[0].status).toBe('completed');
     }));
 
   it('missing handler: job failed with message', () =>

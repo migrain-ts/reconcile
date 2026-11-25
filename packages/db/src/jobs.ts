@@ -48,20 +48,28 @@ export async function claimNext(
   leaseSeconds: number,
   maxAttempts: number,
 ): Promise<Job | null> {
+  // An expired `import` job (e.g. a poison file OOM-killing the worker each time) never reached the
+  // handler's catch: its import is failed in the same statement, else it stayed 'running' forever
+  // (retry/delete need 'failed', POST /runs waits for it). The reason is in jobs.error.
   const expired = await pool.query(
-    `UPDATE jobs SET status = 'failed', error = 'lease expired after max attempts'
-     WHERE status = 'running' AND lease_until < now() AND attempts >= $1
-     RETURNING run_id`,
+    `WITH f AS (
+       UPDATE jobs SET status = 'failed', error = 'lease expired after max attempts'
+       WHERE status = 'running' AND lease_until < now() AND attempts >= $1
+       RETURNING run_id, kind, params),
+     imp AS (
+       UPDATE imports SET status = 'failed'
+       WHERE id IN (SELECT (params->>'importId')::bigint FROM f WHERE kind = 'import') AND status <> 'done')
+     SELECT run_id FROM f`,
     [maxAttempts],
   );
   // R32: no worker slot ends these jobs, so refresh their runs here (else a run whose last job died
-  // this way stays 'running' forever and blocks the campaign). Best effort: never fails the claim.
-  const runIds = [...new Set(expired.rows.map((r) => r.run_id as string | null))].filter((x) => x !== null);
-  const runs = runIds.length ? await pool.query('SELECT id FROM campaign_runs WHERE id = ANY ($1::bigint[])', [runIds]) : { rows: [] };
-  for (const { id: runId } of runs.rows as { id: string }[]) {
-    await refreshRunStatus(pool, runId).catch((e: unknown) =>
-      console.error(`refreshRunStatus(${runId}) after lease expiry failed: ${e instanceof Error ? e.message : String(e)}`),
-    );
+  // this way stays 'running' until the worker's stale-run sweep). Best effort: never fails the claim.
+  try {
+    const runIds = [...new Set(expired.rows.map((r) => r.run_id as string | null))].filter((x) => x !== null);
+    const runs = runIds.length ? await pool.query('SELECT id FROM campaign_runs WHERE id = ANY ($1::bigint[])', [runIds]) : { rows: [] };
+    for (const { id: runId } of runs.rows as { id: string }[]) await refreshRunStatus(pool, runId);
+  } catch (e) {
+    console.error(`run refresh after lease expiry failed: ${e instanceof Error ? e.message : String(e)}`);
   }
   const { rows } = await pool.query(
     `UPDATE jobs SET status = 'running', worker_id = $1, attempts = attempts + 1,

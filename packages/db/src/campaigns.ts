@@ -157,6 +157,25 @@ export async function startRunIn(client: PoolClient, campaignId: string): Promis
 }
 
 /**
+ * Self-heal (worker sweep): refreshes every run still queued|running that has no queued|running job
+ * left, i.e. whose last job ended but whose refreshRunStatus never committed (worker killed right
+ * after complete(), connection error...). Returns the ids refreshed. One query on campaign_runs
+ * (a handful of rows) + a jobs_run_idx probe each; refreshRunStatus takes its usual campaign -> run
+ * locks. A run is created with its jobs in one transaction, so a new run is never seen job-less.
+ */
+export async function refreshStaleRuns(pool: Pool): Promise<string[]> {
+  const { rows } = await pool.query(
+    `SELECT r.id FROM campaign_runs r
+     WHERE r.status IN ('queued', 'running')
+       AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.run_id = r.id AND j.status IN ('queued', 'running'))
+     ORDER BY r.id`,
+  );
+  const ids = rows.map((r) => r.id as string);
+  for (const id of ids) await refreshRunStatus(pool, id);
+  return ids;
+}
+
+/**
  * Derives the final run status from its jobs. Returns 'running' (mutating nothing) while any job
  * is queued/running. Otherwise, under locks (campaign then run, like startRun), finalizes the run
  * and moves the campaign out of 'running' only if this is its latest run. Idempotent.

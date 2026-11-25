@@ -27,7 +27,7 @@ if (cfg.metricsPort !== null) {
   }
 }
 
-// Per slot: one query connection + one heartbeat; + 1 for the queue lag sampler.
+// Per slot: one query connection + one heartbeat; + the queue lag sampler and the stale-run sweep.
 const pool = createPool(cfg.databaseUrl, { max: cfg.concurrency * 2 + 3 });
 const ac = new AbortController();
 const stop = (code: number) => () => {

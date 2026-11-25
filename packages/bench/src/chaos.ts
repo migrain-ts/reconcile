@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -284,7 +285,7 @@ export async function runPipeline(opts: PipelineOptions): Promise<PipelineResult
           `SELECT j.id, j.kind, j.attempts, j.lease_until > now() AS lease_live,
                   (SELECT count(*) FROM matches m WHERE m.job_id = j.id)::int AS committed
            FROM jobs j WHERE j.campaign_id = $1 AND j.status = 'running' AND j.worker_id LIKE $2 ORDER BY j.id`,
-          [campaignId, `${pid}-%`],
+          [campaignId, `${hostname()}-${pid}-%`], // worker ids: <hostname>-<pid>-<8 hex>-<slot>, local child
         );
         const imps = await pool.query(`SELECT side, status, rows_committed FROM imports WHERE campaign_id = $1 ORDER BY side`, [campaignId]);
         kill = {
