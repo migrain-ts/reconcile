@@ -1,6 +1,7 @@
-import { readFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { createInterface } from 'node:readline';
 import type { Pool } from 'pg';
-import type { Category } from './truth.js';
+import { CATEGORIES, type Category } from './truth.js';
 
 /** Truth categories a correct engine should match (the others must stay unmatched). */
 export const MATCHABLE: readonly Category[] = ['exact', 'amountDiff', 'dateShift', 'fuzzyLabel', 'oneToMany'];
@@ -43,13 +44,69 @@ export interface Accuracy {
   incorrectSamples: string[];
 }
 
-interface Unit {
-  ledger: string[];
-  bank: string[];
-  cat: Category;
+/** Category codes (index in CATEGORIES) of the truth units, and their flags (bits per unit). */
+const CAT_CODE = new Map<Category, number>(CATEGORIES.map((c, i) => [c, i]));
+const MATCHABLE_CODE = new Set(MATCHABLE.map((c) => CAT_CODE.get(c)!));
+const EXACT = CAT_CODE.get('exact')!;
+const DUPLICATE = CAT_CODE.get('duplicate')!;
+const AMBIGUOUS = CAT_CODE.get('ambiguous')!;
+const ORPHANS = new Set([CAT_CODE.get('orphanLedger')!, CAT_CODE.get('orphanBank')!]);
+const F_FOUND = 1;
+const F_AUTO_FOUND = 2;
+const F_AMBIGUOUS_ANY = 4;
+const F_AMBIGUOUS_AUTO = 8;
+const F_ORPHAN = 16;
+
+/** Typed array that doubles when written past its end (compact per-unit columns at 10M+ units). */
+class Column<T extends Uint8Array | Uint16Array | Int32Array> {
+  constructor(public a: T) {}
+  set(i: number, v: number): void {
+    if (i >= this.a.length) {
+      let n = this.a.length * 2;
+      while (n <= i) n *= 2;
+      const b = new (this.a.constructor as new (n: number) => T)(n);
+      b.set(this.a);
+      this.a = b;
+    }
+    this.a[i] = v;
+  }
+  get(i: number): number {
+    return i < this.a.length ? this.a[i]! : 0;
+  }
 }
 
-const unitKey = (ledger: string[], bank: string[]): string => `${[...ledger].sort().join('|')},${[...bank].sort().join('|')}`;
+/**
+ * Generator id (`L000000123`, `B42`) -> value, without one string key per id: ids of the form
+ * <letters><digits> live in one Int32Array per (letters, digit count), so `L1` and `L01` stay
+ * distinct; any other id goes to a Map. Values are stored + 1 (0 = absent).
+ */
+class IdIndex {
+  private readonly slots = new Map<string, Column<Int32Array>>();
+  private readonly other = new Map<string, number>();
+  private static split(id: string): [string, number] | null {
+    const m = /^([A-Za-z]+)(\d{1,9})$/.exec(id);
+    if (!m) return null;
+    const n = Number(m[2]);
+    return n <= 50_000_000 ? [`${m[1]}:${m[2]!.length}`, n] : null;
+  }
+  get(id: string): number | undefined {
+    const k = IdIndex.split(id);
+    if (!k) return this.other.get(id);
+    const v = this.slots.get(k[0])?.get(k[1]) ?? 0;
+    return v === 0 ? undefined : v - 1;
+  }
+  set(id: string, v: number): void {
+    const k = IdIndex.split(id);
+    if (!k) {
+      this.other.set(id, v);
+      return;
+    }
+    let c = this.slots.get(k[0]);
+    if (!c) this.slots.set(k[0], (c = new Column(new Int32Array(1024))));
+    c.set(k[1], v + 1);
+  }
+}
+
 const ratio = (n: number, d: number): number => (d === 0 ? 1 : n / d);
 
 /**
@@ -58,109 +115,177 @@ const ratio = (n: number, d: number): number => (d === 0 ? 1 : n / d);
  * generator truth. Ids are the generator ids (`transactions.external_id`). A match is CORRECT iff
  * its (ledger id set, bank id set) equals a truth unit of a MATCHABLE category; for a `duplicate`
  * unit the copy may stand in for the original of the `exact` unit written just before it.
+ *
+ * Memory (Task 23): the truth file is streamed line by line into typed columns (a few bytes per
+ * unit, one Int32 slot per generator id) and the matches are read through a cursor, so a 10M-row
+ * campaign fits in Node's default heap. Truth ids must be unique: an id on two lines is rejected.
  */
 export async function evaluateAccuracy(pool: Pool, campaignId: string, truthPath: string): Promise<Accuracy> {
-  const lines = (await readFile(truthPath, 'utf8')).split('\n').slice(1).filter((l) => l !== '');
-  const units: Unit[] = lines.map((l) => {
-    const [ledger = '', bank = '', cat] = l.split(',');
-    return { ledger: ledger ? ledger.split('|') : [], bank: bank ? bank.split('|') : [], cat: cat as Category };
-  });
-  const unitOfId = new Map<string, number>();
-  const unitByKey = new Map<string, number>();
-  const copyKeys = new Set<string>();
-  units.forEach((u, i) => {
-    for (const id of [...u.ledger, ...u.bank]) unitOfId.set(id, i);
-    if (MATCHABLE.includes(u.cat)) unitByKey.set(unitKey(u.ledger, u.bank), i);
-    if (u.cat === 'duplicate') {
-      // The generator writes a duplicate unit as `l,b,exact` then `d,,duplicate` (generate.ts).
-      const prev = units[i - 1];
-      if (!prev || prev.cat !== 'exact') throw new Error(`truth line ${i + 2}: duplicate without its exact pair`);
-      const k = unitKey(u.ledger, prev.bank);
-      unitByKey.set(k, i - 1);
-      copyKeys.add(k);
+  // id -> unit * 2 + column (0 = ledger column of its truth line, 1 = bank column)
+  const idx = new IdIndex();
+  const cat = new Column(new Uint8Array(1 << 16));
+  const nLedger = new Column(new Uint16Array(1 << 16));
+  const nBank = new Column(new Uint16Array(1 << 16));
+  const totals = new Map<number, number>();
+  let n = 0;
+  let header = true;
+  for await (const l of createInterface({ input: createReadStream(truthPath, 'utf8'), crlfDelay: Infinity })) {
+    if (header) {
+      header = false;
+      continue;
     }
-  });
-
-  const { rows } = await pool.query(
-    `SELECT m.id, m.status, t.side, t.external_id
-     FROM matches m
-     LEFT JOIN match_items mi ON mi.match_id = m.id AND mi.active
-     LEFT JOIN transactions t ON t.id = mi.transaction_id
-     WHERE m.campaign_id = $1 AND m.status IN ('auto', 'proposed', 'validated')`,
-    [campaignId],
-  );
-  const matches = new Map<string, { status: string; ledger: string[]; bank: string[] }>();
-  for (const r of rows) {
-    let m = matches.get(r.id);
-    if (!m) matches.set(r.id, (m = { status: r.status, ledger: [], bank: [] }));
-    if (r.side) (r.side === 'ledger' ? m.ledger : m.bank).push(r.external_id); // none: no active item
+    if (l === '') continue;
+    const [ledger = '', bank = '', c = ''] = l.split(',');
+    const code = CAT_CODE.get(c as Category);
+    if (code === undefined) throw new Error(`truth line ${n + 2}: unknown category "${c}"`);
+    const i = n++;
+    cat.set(i, code);
+    totals.set(code, (totals.get(code) ?? 0) + 1);
+    for (const [list, col] of [[ledger, 0], [bank, 1]] as const) {
+      if (!list) continue;
+      const ids = list.split('|');
+      (col === 0 ? nLedger : nBank).set(i, ids.length);
+      for (const id of ids) {
+        if (idx.get(id) !== undefined) throw new Error(`truth line ${i + 2}: id ${id} already on another line`);
+        idx.set(id, i * 2 + col);
+      }
+    }
+    // The generator writes a duplicate unit as `l,b,exact` then `d,,duplicate` (generate.ts).
+    if (code === DUPLICATE && (i === 0 || cat.get(i - 1) !== EXACT)) throw new Error(`truth line ${i + 2}: duplicate without its exact pair`);
   }
+  const flags = new Uint8Array(n);
 
-  const cats = new Map<string, { found: Set<number>; autoFound: Set<number>; touching: number; correct: number; autoTouching: number; autoCorrect: number }>();
-  for (const c of MATCHABLE) cats.set(c, { found: new Set(), autoFound: new Set(), touching: 0, correct: 0, autoTouching: 0, autoCorrect: 0 });
+  /** The truth unit this match equals (copy: a duplicate copy stands in for its original), or null. */
+  const hitOf = (ledger: string[], bank: string[]): { unit: number; copy: boolean } | null => {
+    const size = ledger.length + bank.length;
+    if (size === 0 || new Set([...ledger, ...bank]).size !== size) return null;
+    const unitsOf = (ids: string[], col: number): number[] | null => {
+      const us: number[] = [];
+      for (const id of ids) {
+        const v = idx.get(id);
+        if (v === undefined || (v & 1) !== col) return null;
+        us.push(v >> 1);
+      }
+      return us;
+    };
+    const lu = unitsOf(ledger, 0);
+    const bu = unitsOf(bank, 1);
+    if (!lu || !bu) return null;
+    const one = (us: number[]): number | null => (us.length > 0 && us.every((u) => u === us[0]) ? us[0]! : null);
+    const u = one([...lu, ...bu]);
+    if (u !== null && MATCHABLE_CODE.has(cat.get(u)) && ledger.length === nLedger.get(u) && bank.length === nBank.get(u)) return { unit: u, copy: false };
+    const d = one(lu);
+    const o = one(bu);
+    if (d !== null && o === d - 1 && cat.get(d) === DUPLICATE && ledger.length === nLedger.get(d) && bank.length === nBank.get(o)) return { unit: o, copy: true };
+    return null;
+  };
+
+  const cats = new Map<number, { touching: number; correct: number; autoTouching: number; autoCorrect: number }>();
+  for (const c of MATCHABLE_CODE) cats.set(c, { touching: 0, correct: 0, autoTouching: 0, autoCorrect: 0 });
   const count = { auto: 0, proposed: 0, validated: 0 } as Record<string, number>;
   const correctByStatus = { auto: 0, proposed: 0, validated: 0 } as Record<string, number>;
-  const ambiguousAuto = new Set<number>();
-  const ambiguousAny = new Set<number>();
-  const orphans = new Set<number>();
   const incorrectSamples: string[] = [];
   let duplicateCopyMatched = 0;
 
-  for (const m of matches.values()) {
-    const auto = m.status === 'auto';
-    count[m.status]!++;
-    const key = unitKey(m.ledger, m.bank);
-    const hit = unitByKey.get(key);
-    const touched = new Set<number>();
-    for (const id of [...m.ledger, ...m.bank]) {
-      const u = unitOfId.get(id);
-      if (u !== undefined) touched.add(u);
-    }
-    for (const u of touched) {
-      const cat = units[u]!.cat;
-      const s = cats.get(cat);
-      if (s) {
-        s.touching++;
-        if (auto) s.autoTouching++;
+  if (!/^\d+$/.test(campaignId)) throw new Error(`invalid campaign id "${campaignId}"`);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN READ ONLY');
+    await client.query(
+      `DECLARE acc_matches NO SCROLL CURSOR FOR
+       SELECT m.status,
+              coalesce(array_agg(t.external_id ORDER BY t.external_id) FILTER (WHERE t.side = 'ledger'), '{}') AS ledger,
+              coalesce(array_agg(t.external_id ORDER BY t.external_id) FILTER (WHERE t.side = 'bank'), '{}') AS bank
+       FROM matches m
+       LEFT JOIN match_items mi ON mi.match_id = m.id AND mi.active
+       LEFT JOIN transactions t ON t.id = mi.transaction_id
+       WHERE m.campaign_id = ${campaignId} AND m.status IN ('auto', 'proposed', 'validated')
+       GROUP BY m.id ORDER BY m.id`,
+    );
+    for (;;) {
+      const { rows } = await client.query<{ status: string; ledger: string[]; bank: string[] }>('FETCH 20000 FROM acc_matches');
+      if (rows.length === 0) break;
+      for (const m of rows) {
+        const auto = m.status === 'auto';
+        count[m.status]!++;
+        const touched = new Set<number>();
+        for (const id of [...m.ledger, ...m.bank]) {
+          const v = idx.get(id);
+          if (v !== undefined) touched.add(v >> 1);
+        }
+        for (const u of touched) {
+          const c = cat.get(u);
+          const s = cats.get(c);
+          if (s) {
+            s.touching++;
+            if (auto) s.autoTouching++;
+          }
+          if (c === AMBIGUOUS) flags[u]! |= auto ? F_AMBIGUOUS_ANY | F_AMBIGUOUS_AUTO : F_AMBIGUOUS_ANY;
+          if (ORPHANS.has(c)) flags[u]! |= F_ORPHAN;
+        }
+        const hit = hitOf(m.ledger, m.bank);
+        if (hit) {
+          correctByStatus[m.status]!++;
+          if (hit.copy) duplicateCopyMatched++;
+          const s = cats.get(cat.get(hit.unit))!;
+          s.correct++;
+          flags[hit.unit]! |= F_FOUND;
+          if (auto) {
+            s.autoCorrect++;
+            flags[hit.unit]! |= F_AUTO_FOUND;
+          }
+        } else if (incorrectSamples.length < 20) {
+          const cs = [...touched].map((u) => CATEGORIES[cat.get(u)]);
+          incorrectSamples.push(`${m.status}: ${m.ledger.join('|')} , ${m.bank.join('|')} [${cs.join(' ')}]`);
+        }
       }
-      if (cat === 'ambiguous') {
-        ambiguousAny.add(u);
-        if (auto) ambiguousAuto.add(u);
-      }
-      if (cat === 'orphanLedger' || cat === 'orphanBank') orphans.add(u);
     }
-    if (hit !== undefined) {
-      correctByStatus[m.status]!++;
-      if (copyKeys.has(key)) duplicateCopyMatched++;
-      const s = cats.get(units[hit]!.cat)!;
-      s.correct++;
-      s.found.add(hit);
-      if (auto) {
-        s.autoCorrect++;
-        s.autoFound.add(hit);
-      }
-    } else if (incorrectSamples.length < 20) {
-      const cs = [...touched].map((u) => units[u]!.cat);
-      incorrectSamples.push(`${m.status}: ${m.ledger.join('|')} , ${m.bank.join('|')} [${cs.join(' ')}]`);
+    await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+
+  const foundBy = new Map<number, { found: number; autoFound: number }>();
+  let ambiguousAuto = 0;
+  let ambiguousAny = 0;
+  let orphans = 0;
+  for (let u = 0; u < n; u++) {
+    const f = flags[u]!;
+    if (f === 0) continue;
+    if (f & (F_FOUND | F_AUTO_FOUND)) {
+      const c = cat.get(u);
+      let x = foundBy.get(c);
+      if (!x) foundBy.set(c, (x = { found: 0, autoFound: 0 }));
+      if (f & F_FOUND) x.found++;
+      if (f & F_AUTO_FOUND) x.autoFound++;
     }
+    if (f & F_AMBIGUOUS_ANY) ambiguousAny++;
+    if (f & F_AMBIGUOUS_AUTO) ambiguousAuto++;
+    if (f & F_ORPHAN) orphans++;
   }
 
   const perCategory: Record<string, CategoryAccuracy> = {};
   let matchable = 0;
   let found = 0;
   let autoFound = 0;
-  for (const [c, s] of cats) {
-    const total = units.filter((u) => u.cat === c).length;
+  for (const c of MATCHABLE) {
+    const code = CAT_CODE.get(c)!;
+    const s = cats.get(code)!;
+    const f = foundBy.get(code) ?? { found: 0, autoFound: 0 };
+    const total = totals.get(code) ?? 0;
     matchable += total;
-    found += s.found.size;
-    autoFound += s.autoFound.size;
+    found += f.found;
+    autoFound += f.autoFound;
     perCategory[c] = {
       precision: ratio(s.correct, s.touching),
-      recall: ratio(s.found.size, total),
+      recall: ratio(f.found, total),
       autoPrecision: ratio(s.autoCorrect, s.autoTouching),
-      autoRecall: ratio(s.autoFound.size, total),
-      found: s.found.size,
-      autoFound: s.autoFound.size,
+      autoRecall: ratio(f.autoFound, total),
+      found: f.found,
+      autoFound: f.autoFound,
       total,
       matches: s.touching,
     };
@@ -174,9 +299,9 @@ export async function evaluateAccuracy(pool: Pool, campaignId: string, truthPath
     proposedCount: count.proposed!,
     validatedCount: count.validated!,
     matchableUnits: matchable,
-    ambiguousAutoMatched: ambiguousAuto.size,
-    ambiguousMatched: ambiguousAny.size,
-    orphanMatched: orphans.size,
+    ambiguousAutoMatched: ambiguousAuto,
+    ambiguousMatched: ambiguousAny,
+    orphanMatched: orphans,
     duplicateCopyMatched,
     perCategory,
     incorrectSamples,

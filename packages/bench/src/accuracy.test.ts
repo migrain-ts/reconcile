@@ -109,6 +109,52 @@ describe('evaluateAccuracy: an auto match without active items', () => {
     }));
 });
 
+describe('evaluateAccuracy: truth file edge cases (streamed, compact id index)', () => {
+  it('accepts ids outside the generator format and same-number ids of different widths', () =>
+    withTestDb(async (pool) => {
+      const dir = await mkdtemp(join(tmpdir(), 'acc-ids-'));
+      try {
+        const truth = join(dir, 'truth.csv');
+        // L1 and L01 are distinct ids (same number, other width); 'x-ledger' is not <letters><digits>.
+        await writeFile(truth, TRUTH_HEADER + 'L1,B1,exact\nL01,B01,exact\nx-ledger,y-bank,exact\n');
+        const { id: c } = await createCampaign(pool, { name: 'acc' });
+        const ids: Record<string, string> = {};
+        for (const [x, side] of [['L1', 'L'], ['B1', 'B'], ['L01', 'L'], ['B01', 'B'], ['x-ledger', 'L'], ['y-bank', 'B']] as const) {
+          const { rows } = await pool.query(
+            `INSERT INTO transactions (campaign_id, side, external_id, amount_minor, currency, booked_on, bucket)
+             VALUES ($1, $2, $3, 100, 'EUR', '2025-01-01', 0) RETURNING id`,
+            [c, side === 'L' ? 'ledger' : 'bank', x],
+          );
+          ids[x] = rows[0].id;
+        }
+        await match(pool, c, 'auto', [ids.L1!, ids.B01!]); // crosses two units: incorrect
+        await match(pool, c, 'auto', [ids.L01!, ids.B1!]); // idem
+        await match(pool, c, 'proposed', [ids['x-ledger']!, ids['y-bank']!]); // correct
+        const acc = await evaluateAccuracy(pool, c, truth);
+        expect(acc.autoCount).toBe(2);
+        expect(acc.autoPrecision).toBe(0);
+        expect(acc.proposedPrecision).toBe(1);
+        // touching: 2 units per crossing match + 1 = 5
+        expect(acc.perCategory.exact).toMatchObject({ found: 1, total: 3, matches: 5, precision: 0.2 });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }));
+
+  it('rejects an id that appears on two truth lines', () =>
+    withTestDb(async (pool) => {
+      const dir = await mkdtemp(join(tmpdir(), 'acc-dup-id-'));
+      try {
+        const truth = join(dir, 'truth.csv');
+        await writeFile(truth, TRUTH_HEADER + 'L1,B1,exact\nL1,,orphanLedger\n');
+        const { id: c } = await createCampaign(pool, { name: 'acc' });
+        await expect(evaluateAccuracy(pool, c, truth)).rejects.toThrow(/truth line 3: id L1 already on another line/);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }));
+});
+
 // Dataset: generateDataset total = 100 000 rows over BOTH files (not per side), fixed seed.
 const SEED = 1;
 const TOTAL = 100_000;
