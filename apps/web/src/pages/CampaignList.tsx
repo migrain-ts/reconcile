@@ -3,8 +3,10 @@ import { Link } from '@tanstack/react-router';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
+import { Label } from '@/components/ui/label';
+import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { api } from '@/api/client';
+import { api, type Campaign } from '@/api/client';
 import { FolderIcon } from '@/shell/icons';
 import { dateFmt, formatRate } from './labels';
 
@@ -29,6 +31,30 @@ function MatchRateCell({ campaignId }: { campaignId: string }) {
   if (q.isError) return <span className="text-muted-foreground">Indisponible</span>;
   const rate = formatRate(q.data.matched, q.data.imported);
   return rate ? <span className="font-medium text-foreground">{rate}</span> : <span className="text-muted-foreground">Aucune transaction</span>;
+}
+
+/** Campaigns (first 500, shared cache with Sources) and the selected one: `?campagne=` if it exists, else the first. */
+export function useSelectedCampaign(requested: string | undefined) {
+  const campaigns = useQuery({ queryKey: ['campaigns', { limit: 500 }], queryFn: () => api.listCampaigns({ limit: 500 }) });
+  const items = campaigns.data?.items ?? [];
+  const campaign = items.find((c) => c.id === requested) ?? items[0];
+  return { campaigns, items, campaign };
+}
+
+/** Campaign picker of the pages scoped to one campaign (Anomalies, Rapports): label + native select. */
+export function CampaignSelect({ campaigns, value, onChange }: { campaigns: Campaign[]; value: string; onChange: (id: string) => void }) {
+  return (
+    <div className="flex w-full max-w-md flex-col gap-1.5">
+      <Label htmlFor="campaign-select">Campagne</Label>
+      <NativeSelect id="campaign-select" value={value} onChange={(e) => onChange(e.target.value)} className="text-base sm:text-sm">
+        {campaigns.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.name}
+          </option>
+        ))}
+      </NativeSelect>
+    </div>
+  );
 }
 
 /** First page of campaigns (keyset, `limit`), with loading, error and empty states. */

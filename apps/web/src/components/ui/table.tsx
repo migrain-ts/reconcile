@@ -2,11 +2,13 @@ import * as React from "react"
 
 import { cn } from "@/lib/utils"
 
+// Local change (Reconcile, Task 22): optional `containerProps` on the scroll wrapper, so a virtualised
+// table can size it (height) and make it a focusable, labelled scroll region.
 const Table = React.forwardRef<
   HTMLTableElement,
-  React.HTMLAttributes<HTMLTableElement>
->(({ className, ...props }, ref) => (
-  <div className="relative w-full overflow-auto">
+  React.HTMLAttributes<HTMLTableElement> & { containerProps?: React.HTMLAttributes<HTMLDivElement> }
+>(({ className, containerProps, ...props }, ref) => (
+  <div {...containerProps} className={cn("relative w-full overflow-auto", containerProps?.className)}>
     <table
       ref={ref}
       className={cn("w-full caption-bottom text-sm", className)}

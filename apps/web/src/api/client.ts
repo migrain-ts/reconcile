@@ -6,7 +6,8 @@
 
 export type Side = 'ledger' | 'bank';
 export type MatchStatus = 'auto' | 'proposed' | 'validated' | 'rejected';
-export type AnomalyType = 'orphan_ledger' | 'orphan_bank' | 'duplicate' | 'amount_diff' | 'date_gap';
+/** Same values as @reconcile/core ANOMALY_TYPES (the anomalies.type CHECK constraint). */
+export type AnomalyType = 'orphan_ledger' | 'orphan_bank' | 'duplicate' | 'amount_diff' | 'currency_diff' | 'date_gap' | 'ambiguous';
 export type AnomalyStatus = 'open' | 'accepted' | 'dismissed';
 
 export interface PageParams {
@@ -234,12 +235,13 @@ export function createApiClient(opts: ClientOptions = {}) {
     validateMatch: (id: string) => post<ReviewResult>(`/matches/${id}/validate`),
     rejectMatch: (id: string) => post<ReviewResult>(`/matches/${id}/reject`),
 
-    listAnomalies: (campaignId: string, p: PageParams & { type?: AnomalyType } = {}) =>
+    listAnomalies: (campaignId: string, p: PageParams & { type?: AnomalyType; status?: AnomalyStatus } = {}) =>
       get<Page<Anomaly>>(`/campaigns/${campaignId}/anomalies`, { ...p }),
     resolveAnomaly: (id: string, b: { resolution: 'accepted' | 'dismissed'; note?: string }) =>
       post<ReviewResult>(`/anomalies/${id}/resolve`, b),
 
-    listTransactions: (campaignId: string, p: PageParams & { side?: Side; matched?: boolean } = {}) =>
+    /** `currency`: ISO 4217 code (e.g. EUR). */
+    listTransactions: (campaignId: string, p: PageParams & { side?: Side; matched?: boolean; currency?: string } = {}) =>
       get<Page<Transaction>>(`/campaigns/${campaignId}/transactions`, { ...p }),
 
     getReport: (campaignId: string) => get<Report>(`/campaigns/${campaignId}/report`),

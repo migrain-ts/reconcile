@@ -251,12 +251,22 @@ export function CampaignDetailPage() {
               />
             )}
             {r && r.imported > 0 && (
-              <dl className="grid grid-cols-2 gap-6 lg:grid-cols-4">
-                <Stat label="Taux de rapprochement" value={rate ?? '—'} />
-                <Stat label="Transactions importées" value={intFmt.format(r.imported)} />
-                <Stat label="Rapprochées" value={intFmt.format(r.matched)} />
-                <Stat label="Proposées à valider" value={intFmt.format(r.proposed)} />
-              </dl>
+              <div className="flex flex-col gap-6">
+                <dl className="grid grid-cols-2 gap-6 lg:grid-cols-4">
+                  <Stat label="Taux de rapprochement" value={rate ?? '—'} />
+                  <Stat label="Transactions importées" value={intFmt.format(r.imported)} />
+                  <Stat label="Rapprochées" value={intFmt.format(r.matched)} />
+                  <Stat label="Proposées à valider" value={intFmt.format(r.proposed)} />
+                </dl>
+                <div className="flex flex-wrap gap-2">
+                  <Link to="/campagnes/$campaignId/transactions" params={{ campaignId: c.id }} className={buttonVariants({ variant: 'secondary' })}>
+                    Explorer les transactions
+                  </Link>
+                  <Link to="/anomalies" search={{ campagne: c.id }} className={buttonVariants({ variant: 'ghost' })}>
+                    Traiter les anomalies
+                  </Link>
+                </div>
+              </div>
             )}
           </CardContent>
         </Card>

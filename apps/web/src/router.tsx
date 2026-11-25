@@ -4,11 +4,17 @@ import { useState } from 'react';
 import { CampaignDetailPage } from './pages/CampaignDetail';
 import { CampaignNewPage } from './pages/CampaignNew';
 import { OverviewPage } from './pages/Overview';
+import { AnomaliesPage } from './pages/Anomalies';
+import { ReportsPage } from './pages/Reports';
 import { SourcesPage } from './pages/Sources';
-import { AnomaliesPage, CampaignsPage, ReportsPage } from './pages/pages';
+import { TransactionsPage, validateTransactionsSearch } from './pages/Transactions';
+import { CampaignsPage } from './pages/pages';
 import { AppShell } from './shell/AppShell';
 
 const rootRoute = createRootRoute({ component: AppShell });
+
+// Search params may parse numbers: ids stay strings.
+const campaignSearch = (s: Record<string, unknown>): { campagne?: string } => (s.campagne === undefined ? {} : { campagne: String(s.campagne) });
 
 const getParentRoute = () => rootRoute;
 
@@ -19,13 +25,15 @@ const routeTree = rootRoute.addChildren([
     path: '/sources',
     component: SourcesPage,
     // ?campagne=<id>: the campaign whose imports are shown (search params may parse numbers).
-    validateSearch: (s: Record<string, unknown>): { campagne?: string } => (s.campagne === undefined ? {} : { campagne: String(s.campagne) }),
+    validateSearch: campaignSearch,
   }),
   createRoute({ getParentRoute, path: '/campagnes', component: CampaignsPage }),
   createRoute({ getParentRoute, path: '/campagnes/nouvelle', component: CampaignNewPage }),
   createRoute({ getParentRoute, path: '/campagnes/$campaignId', component: CampaignDetailPage }),
-  createRoute({ getParentRoute, path: '/anomalies', component: AnomaliesPage }),
-  createRoute({ getParentRoute, path: '/rapports', component: ReportsPage }),
+  createRoute({ getParentRoute, path: '/campagnes/$campaignId/transactions', component: TransactionsPage, validateSearch: validateTransactionsSearch }),
+  // ?campagne=<id>: the campaign under review / reported on (same convention as /sources).
+  createRoute({ getParentRoute, path: '/anomalies', component: AnomaliesPage, validateSearch: campaignSearch }),
+  createRoute({ getParentRoute, path: '/rapports', component: ReportsPage, validateSearch: campaignSearch }),
 ]);
 
 /** Code-based route tree; `history` is injected by tests (memory history). */
