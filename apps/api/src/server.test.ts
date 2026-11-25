@@ -598,6 +598,39 @@ describe('imports: retry and delete of a failed import', () => {
     }), 60_000);
 });
 
+describe('read models for the web UI: import errors and failed jobs', () => {
+  it('GET /imports/:id/errors lists the rejected lines; GET /runs/:id/failed-jobs lists failed jobs with their error', () =>
+    withApp(async (app, pool) => {
+      const p = await createProfile(app);
+      const c = await createCampaign(app);
+      const csv = 'id;amount;currency;date;reference;counterparty;label\nL1;10,00;EUR;01.02.2025;R1;acme;x\nL2;abc;EUR;02.02.2025;R2;acme;y\n';
+      const imp = (await upload(app, c, 'ledger', p, 'l.csv', csv)).json();
+      await drain(pool);
+      const errs = await app.inject({ method: 'GET', url: `/imports/${imp.id}/errors` });
+      expect(errs.statusCode).toBe(200);
+      expect(errs.json().nextCursor).toBeNull();
+      expect(errs.json().items).toHaveLength(1);
+      expect(errs.json().items[0]).toMatchObject({ lineNo: '2' }); // record number, header excluded
+      expect(typeof errs.json().items[0].message).toBe('string');
+      expect((await app.inject({ method: 'GET', url: '/imports/999999/errors' })).statusCode).toBe(404);
+
+      const run = await pool.query(`INSERT INTO campaign_runs (campaign_id, status) VALUES ($1, 'partial') RETURNING id`, [c]);
+      const runId: string = run.rows[0].id;
+      await pool.query(
+        `INSERT INTO jobs (run_id, campaign_id, kind, phase, status, attempts, error) VALUES
+           ($1, $2, 'pass2', 2, 'failed', 3, 'statement timeout'), ($1, $2, 'pass1', 1, 'done', 1, NULL)`,
+        [runId, c],
+      );
+      const fj = await app.inject({ method: 'GET', url: `/runs/${runId}/failed-jobs` });
+      expect(fj.statusCode).toBe(200);
+      expect(fj.json()).toEqual({
+        items: [{ id: expect.any(String), phase: 2, kind: 'pass2', attempts: 3, error: 'statement timeout' }],
+        nextCursor: null,
+      });
+      expect((await app.inject({ method: 'GET', url: '/runs/999999/failed-jobs' })).statusCode).toBe(404);
+    }), 60_000);
+});
+
 describe('export', () => {
   it('csvCell quotes, escapes and neutralises formulas; plain numbers stay numbers', () => {
     expect(csvCell('abc')).toBe('abc');

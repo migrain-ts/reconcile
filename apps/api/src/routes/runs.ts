@@ -2,7 +2,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import type { ServerResponse } from 'node:http';
 import { analyzeTransactions, inTx, markImportsDone, relaunchCampaign, runProgress, startRunIn, type RunProgress } from '@reconcile/db';
 import { z } from 'zod';
-import { type Deps, HttpError, idParams, notFound } from '../http.js';
+import { type Deps, HttpError, idParams, notFound, page, pageQuery, toPage } from '../http.js';
 
 export const PROGRESS_POLL_MS = 1000;
 /** SSE keep-alive comment period, so idle proxies do not drop a long run's stream. */
@@ -10,6 +10,7 @@ export const PROGRESS_PING_MS = 20_000;
 const TERMINAL = new Set(['completed', 'partial', 'failed']);
 
 const runOut = z.object({ runId: z.string() });
+const failedJobOut = z.object({ id: z.string(), phase: z.number(), kind: z.string(), attempts: z.number(), error: z.string().nullable() });
 
 export const runsRoutes: FastifyPluginAsyncZod<Deps> = async (app, { pool, progressPollMs, progressPingMs }) => {
   const pollMs = progressPollMs ?? PROGRESS_POLL_MS;
@@ -57,6 +58,30 @@ export const runsRoutes: FastifyPluginAsyncZod<Deps> = async (app, { pool, progr
       },
     },
     async (req, reply) => reply.code(201).send(await relaunchCampaign(pool, req.params.id)),
+  );
+
+  app.get(
+    '/runs/:id/failed-jobs',
+    {
+      schema: {
+        tags: ['runs'],
+        description: 'Failed jobs of a run with their last error, in id order (jobs_run_idx).',
+        params: idParams,
+        querystring: pageQuery,
+        response: { 200: page(failedJobOut) },
+      },
+    },
+    async (req) => {
+      const run = await pool.query('SELECT 1 FROM campaign_runs WHERE id = $1', [req.params.id]);
+      if (!run.rows[0]) throw notFound('run', req.params.id);
+      const { cursor, limit } = req.query;
+      const { rows } = await pool.query(
+        `SELECT id, phase, kind, attempts, error FROM jobs
+         WHERE run_id = $1 AND status = 'failed' AND ($2::bigint IS NULL OR id > $2) ORDER BY id LIMIT $3`,
+        [req.params.id, cursor ?? null, limit + 1],
+      );
+      return toPage(rows, limit);
+    },
   );
 
   app.get(

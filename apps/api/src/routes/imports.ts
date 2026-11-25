@@ -8,7 +8,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { deleteImport, enqueue, inTx, retryImport } from '@reconcile/db';
 import { DuplicateImportError, registerImportRow } from '@reconcile/ingest';
 import { z } from 'zod';
-import { type Deps, HttpError, idParams, idString, page, pageQuery, requireCampaign, toPage } from '../http.js';
+import { type Deps, HttpError, idParams, idString, notFound, page, pageQuery, requireCampaign, toPage } from '../http.js';
 
 export const DEFAULT_MAX_UPLOAD_BYTES = 10 * 1024 ** 3; // 10 GiB
 
@@ -23,6 +23,8 @@ const importOut = z.object({
   originalName: z.string().nullable(),
   createdAt: z.string(),
 });
+
+const importErrorOut = z.object({ id: z.string(), lineNo: z.string().nullable(), message: z.string(), raw: z.string().nullable() });
 
 const COLS = 'id, campaign_id, side, sha256, status, rows_committed, source_profile_id, original_name, created_at';
 
@@ -138,6 +140,33 @@ export const importsRoutes: FastifyPluginAsyncZod<Deps> = async (app, { pool, up
         [req.params.id, cursor ?? null, limit + 1],
       );
       return toPage(rows.map(row), limit);
+    },
+  );
+
+  app.get(
+    '/imports/:id/errors',
+    {
+      schema: {
+        tags: ['imports'],
+        description: 'Rejected lines of an import (line number, reason, raw line), in id order. Kept for done imports too.',
+        params: idParams,
+        querystring: pageQuery,
+        response: { 200: page(importErrorOut) },
+      },
+    },
+    async (req) => {
+      const imp = await pool.query('SELECT 1 FROM imports WHERE id = $1', [req.params.id]);
+      if (!imp.rows[0]) throw notFound('import', req.params.id);
+      const { cursor, limit } = req.query;
+      const { rows } = await pool.query(
+        `SELECT id, line_no, message, raw FROM import_errors
+         WHERE import_id = $1 AND ($2::bigint IS NULL OR id > $2) ORDER BY id LIMIT $3`,
+        [req.params.id, cursor ?? null, limit + 1],
+      );
+      return toPage(
+        rows.map((r) => ({ id: r.id, lineNo: r.line_no, message: r.message, raw: r.raw })),
+        limit,
+      );
     },
   );
 
