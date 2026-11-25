@@ -168,6 +168,16 @@ export async function refreshRunStatus(
   const owner = await pool.query('SELECT campaign_id FROM campaign_runs WHERE id = $1', [runId]);
   if (!owner.rows[0]) throw new Error(`run ${runId} not found`);
   const campaignId: string = owner.rows[0].campaign_id;
+  // Lock-free early exit while jobs are pending (every job end calls this). Taking FOR UPDATE on the
+  // campaign row first waited for every open job transaction, since their FK inserts (matches,
+  // anomalies) hold FOR KEY SHARE on it: a lock convoy that serialized pass-3 jobs into waves (1M
+  // benchmark, Task 19: 8 worker processes 492 s instead of ~70 s). Safe: each caller reads after its
+  // own job's terminal state committed, so the caller of the last job always sees 0 pending.
+  const pending = await pool.query(
+    `SELECT 1 FROM jobs WHERE run_id = $1 AND status IN ('queued', 'running') LIMIT 1`,
+    [runId],
+  );
+  if (pending.rowCount) return 'running';
   return inTx(pool, async (client) => {
     const c = await client.query('SELECT status FROM campaigns WHERE id = $1 FOR UPDATE', [campaignId]);
     const run = await client.query('SELECT status FROM campaign_runs WHERE id = $1 FOR UPDATE', [runId]);

@@ -204,6 +204,27 @@ describe('campaigns', () => {
       expect(run).toEqual({ status: 'running', finished_at: null });
     }));
 
+  it('refreshRunStatus with jobs pending does not wait for open job transactions (FK lock convoy, Task 19)', () =>
+    withTestDb(async (pool) => {
+      const id = await readyCampaign(pool);
+      const { runId } = await startRun(pool, id);
+      // An open pass transaction: inserting a match takes FOR KEY SHARE on the campaign row (FK).
+      const c = await pool.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query(`INSERT INTO matches (campaign_id, run_id, pass, score, status, kind) VALUES ($1, $2, 3, 0.8, 'proposed', 'one_to_one')`, [id, runId]);
+        // Before the fix refreshRunStatus took FOR UPDATE on that row first and waited for the commit.
+        const r = await Promise.race([refreshRunStatus(pool, runId), new Promise((res) => setTimeout(() => res('blocked'), 2000))]);
+        expect(r).toBe('running');
+      } finally {
+        await c.query('ROLLBACK');
+        c.release();
+      }
+      // The last job still finalizes the run under the locks.
+      await setJobs(pool, runId, 'done');
+      expect(await refreshRunStatus(pool, runId)).toBe('completed');
+    }));
+
   it('refreshing an old run does not touch the campaign of a newer run', () =>
     withTestDb(async (pool) => {
       const id = await readyCampaign(pool);
